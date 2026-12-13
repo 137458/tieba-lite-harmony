@@ -245,7 +245,9 @@ export struct ThreadCard {
         .fontColor($r('app.color.text_secondary'))
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .flexShrink(1)
     }
+    .constraintSize({ maxWidth: '100%' })
     .padding({ top: 4, bottom: 4, left: 8, right: 8 })
     .borderRadius(RADIUS_PILL)
     .backgroundColor($r('app.color.input_background'))
@@ -434,6 +436,8 @@ export struct ThreadCard {
           if (this.thread.isTop) {
             Text($r('app.string.top_label'))
               .fontSize(11)
+              .maxLines(1)
+              .flexShrink(0)
               .fontWeight(600)
               .fontColor($r('app.color.tag_top'))
               .backgroundColor($r('app.color.tag_top_light'))
@@ -443,6 +447,8 @@ export struct ThreadCard {
           if (this.thread.isGood) {
             Text($r('app.string.good_label'))
               .fontSize(11)
+              .maxLines(1)
+              .flexShrink(0)
               .fontWeight(600)
               .fontColor($r('app.color.tag_good'))
               .backgroundColor($r('app.color.tag_good_light'))

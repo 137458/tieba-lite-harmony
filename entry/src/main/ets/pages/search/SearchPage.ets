@@ -411,21 +411,25 @@ export struct SearchPage {
           if (showExactMatchBadge) {
             Text($r('app.string.search_forum_exact_match'))
               .fontSize(10)
-              .fontColor(this.themeState.primary)
-              .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+              .maxLines(1)
+              .flexShrink(0)
+              .fontColor(this.themeState.accentText)
+              .padding({ left: 5, right: 5, top: 1, bottom: 1 })
               .borderRadius(3)
-              .backgroundColor($r('app.color.input_background'))
-              .margin({ left: 8 })
+              .backgroundColor(this.themeState.badgeBg)
+              .margin({ left: 6 })
           }
 
           if (forum.isFollowed) {
             Text($r('app.string.following_button'))
               .fontSize(10)
+              .maxLines(1)
+              .flexShrink(0)
               .fontColor($r('app.color.text_secondary'))
-              .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+              .padding({ left: 5, right: 5, top: 1, bottom: 1 })
               .borderRadius(3)
               .backgroundColor($r('app.color.input_background'))
-              .margin({ left: 8 })
+              .margin({ left: 6 })
           }
         }
         .width('100%')

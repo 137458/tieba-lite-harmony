@@ -158,14 +158,14 @@ struct SubPostItemView {
             .hitTestBehavior(HitTestMode.Transparent)
 
           Column() {
-            Row({ space: 6 }) {
+            Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
               Text(this.displayAuthorName)
                 .fontSize(13.5)
                 .fontColor($r('app.color.text_primary'))
                 .fontWeight(600)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .constraintSize({ maxWidth: '62%' })
+                .margin({ right: 6, top: 1, bottom: 1 })
 
               AuthorBadgesRow({
                 isAuthor: this.isThreadAuthor,
@@ -175,7 +175,6 @@ struct SubPostItemView {
                 themeState: this.themeState
               })
             }
-            .alignItems(VerticalAlign.Center)
 
             Text(formatRelativeTime(this.post.createTime))
               .fontSize(11)
@@ -639,14 +638,14 @@ export struct SubPostsPage {
                 .hitTestBehavior(HitTestMode.Transparent)
 
               Column() {
-                Row({ space: 6 }) {
+                Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
                   Text(resolveAuthorDisplayName(this.parentPost.author))
                     .fontSize(13.5)
                     .fontWeight(600)
                     .fontColor($r('app.color.text_primary'))
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    .constraintSize({ maxWidth: '52%' })
+                    .margin({ right: 6, top: 1, bottom: 1 })
 
                   AuthorBadgesRow({
                     isAuthor: this.parentPost.author.uid > 0 && this.parentPost.author.uid === this.threadAuthorUid,
@@ -656,7 +655,6 @@ export struct SubPostsPage {
                     themeState: this.themeState
                   })
                 }
-                .alignItems(VerticalAlign.Center)
 
                 Text(formatRelativeTime(this.parentPost.createTime))
                   .fontSize(11)
@@ -664,7 +662,7 @@ export struct SubPostsPage {
                   .margin({ top: 2 })
               }
               .alignItems(HorizontalAlign.Start)
-              .margin({ left: 8 })
+              .margin({ left: 8, right: 8 })
               .layoutWeight(1)
             }
             .layoutWeight(1)
@@ -682,6 +680,8 @@ export struct SubPostsPage {
 
             Text($r('app.string.subposts_parent_floor_badge'))
               .fontSize(10)
+              .maxLines(1)
+              .flexShrink(0)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.themeState.accentText)
               .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
@@ -946,17 +946,15 @@ export struct SubPostsPage {
       .backgroundColor($r('app.color.page_background'))
       // 内嵌回复框（bindSheet 半模态）
       .bindSheet($$this.showReplySheet, this.ReplySheetBuilder(), {
-        // #244 沉浸式 sheet 同步适配（与 ThreadPage 一致）
-        // 移除系统三件套（title/dragBar/showClose），改 SheetSize.LARGE 接近全屏
-        // 自定义顶栏由 ReplyBox 内部 @Builder TopBar() 提供
-        height: SheetSize.LARGE,
+        // 默认紧凑自适应高度（ReplyBox 默认 120vp 舒适输入高度，支持拖拽顶柄或点击展开按钮手动调高）
+        height: SheetSize.FIT_CONTENT,
+        dragBar: false,
         backgroundColor: $r('app.color.card_background'),
         // #296 应用级沉浸光感开启后显式关闭本 sheet 材质（与 ThreadPage 一致）：
         // 输入面需稳定对比度，接近全屏的实时模糊 GPU/功耗开销大；API<26 设备行为不变
         systemMaterial: resolveReplySheetMaterial(),
         showClose: false,
-        // 沉浸式全屏窗口下内置键盘避让（TRANSLATE_AND_RESIZE / RESIZE_ONLY）实测均不压缩 LARGE 面板，
-        // 置 NONE 关闭，由 ReplyBox 监听 keyboardHeightChange 手动加底部 padding 避让
+        // 沉浸式全屏窗口下内置键盘避让实测不稳定，置 NONE 关闭，由 ReplyBox 监听 keyboardHeightChange 手动避让
         keyboardAvoidMode: SheetKeyboardAvoidMode.NONE,
         onAppear: () => {
           // #88 键盘避让：sheet 出现后主动让 TextArea 获焦，触发输入法弹出

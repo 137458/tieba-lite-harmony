@@ -186,47 +186,58 @@ export struct AuthorBadgesRow {
   @Require @Param themeState: ThemeState;
 
   build() {
-    Row({ space: 5 }) {
+    Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
       if (this.isAuthor) {
         Text($r('app.string.author_label'))
           .fontSize(10)
+          .maxLines(1)
+          .flexShrink(0)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.themeState.accentText)
           .padding({ left: 6, right: 6, top: 1.5, bottom: 1.5 })
           .backgroundColor(this.themeState.badgeBg)
           .borderRadius(RADIUS_PILL)
+          .margin({ right: 5, top: 1, bottom: 1 })
       }
 
       if (this.isBawu) {
         Text($r('app.string.bawu_label'))
           .fontSize(10)
+          .maxLines(1)
+          .flexShrink(0)
           .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.badge_bawu_text'))
           .padding({ left: 6, right: 6, top: 1.5, bottom: 1.5 })
           .backgroundColor($r('app.color.badge_bawu_bg'))
           .borderRadius(RADIUS_PILL)
+          .margin({ right: 5, top: 1, bottom: 1 })
       }
 
       if (this.level > 0) {
         Text(`Lv.${this.level}`)
           .fontSize(10)
+          .maxLines(1)
+          .flexShrink(0)
           .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.badge_level_text'))
           .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
           .backgroundColor($r('app.color.badge_level_bg'))
           .borderRadius(RADIUS_PILL)
+          .margin({ right: 5, top: 1, bottom: 1 })
       }
 
       if (this.isHot) {
         Text($r('app.string.hot_comment_label'))
           .fontSize(10)
+          .maxLines(1)
+          .flexShrink(0)
           .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.badge_hot_text'))
           .padding({ left: 6, right: 6, top: 1.5, bottom: 1.5 })
           .backgroundColor($r('app.color.badge_hot_bg'))
           .borderRadius(RADIUS_PILL)
+          .margin({ right: 5, top: 1, bottom: 1 })
       }
     }
-    .alignItems(VerticalAlign.Center)
   }
 }

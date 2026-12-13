@@ -1827,6 +1827,30 @@
     {
       "name": "reply_clear_content",
       "value": "清空"
+    },
+    {
+      "name": "sign_all_starting",
+      "value": "正在准备一键签到..."
+    },
+    {
+      "name": "sign_all_progress",
+      "value": "正在一键签到 %1$d/%2$d"
+    },
+    {
+      "name": "sign_all_progress_with_name",
+      "value": "正在一键签到 %1$d/%2$d · %3$s"
+    },
+    {
+      "name": "forum_signing_short",
+      "value": "签到中"
+    },
+    {
+      "name": "reply_expand_editor",
+      "value": "展开编辑区"
+    },
+    {
+      "name": "reply_collapse_editor",
+      "value": "收起编辑区"
     }
   ]
 }

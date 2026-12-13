@@ -1093,6 +1093,16 @@ export default function localUnitTest() {
       expect(buildBadgeBackground('bad', false)).assertEqual('#1F3462C9');
       expect(buildBadgeBackground('bad', true)).assertEqual('#337EA9F4');
     });
+
+    it('opPostSurfaceTokens_meetWcagAA_inLightAndDarkModes', 0, () => {
+      // 验证楼主原帖底色（#F4F7FE 亮 / #222733 暗）与主/次/弱三级文本均满足 WCAG AA (>= 4.5:1)
+      expect(contrastRatio('#181818', '#F4F7FE') >= WCAG_AA_MIN_CONTRAST).assertTrue();
+      expect(contrastRatio('#4E5563', '#F4F7FE') >= WCAG_AA_MIN_CONTRAST).assertTrue();
+      expect(contrastRatio('#6B7280', '#F4F7FE') >= WCAG_AA_MIN_CONTRAST).assertTrue();
+      expect(contrastRatio('#ECEEF2', '#222733') >= WCAG_AA_MIN_CONTRAST).assertTrue();
+      expect(contrastRatio('#A8B0BD', '#222733') >= WCAG_AA_MIN_CONTRAST).assertTrue();
+      expect(contrastRatio('#88909E', '#222733') >= WCAG_AA_MIN_CONTRAST).assertTrue();
+    });
   });
 
   /**

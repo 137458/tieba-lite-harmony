@@ -440,27 +440,33 @@ export struct TopicDetailPage {
             .width('100%')
         }
 
-        // 底部信息：吧名 + 回复数 + 点赞数
-        Row() {
+        // 底部信息：吧名 + 回复数 + 点赞数（自动换行，防止长吧名把右侧计数挤出屏幕）
+        Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
           if (thread.forumName.length > 0) {
             Text(thread.forumName)
               .fontSize(11)
-              .fontColor(this.themeState.primary)
-              .backgroundColor($r('app.color.input_background'))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .constraintSize({ maxWidth: '55%' })
+              .fontColor(this.themeState.accentText)
+              .backgroundColor(this.themeState.badgeBg)
               .padding({ left: 6, right: 6, top: 2, bottom: 2 })
               .borderRadius(4)
-              .margin({ right: 8 })
+              .margin({ right: 8, top: 2, bottom: 2 })
           }
           Text(getResourceString($r('app.string.topic_detail_reply_count', thread.replyNum)))
             .fontSize(11)
+            .maxLines(1)
             .fontColor($r('app.color.text_caption'))
-            .margin({ right: 8 })
+            .margin({ right: 8, top: 2, bottom: 2 })
           Text(getResourceString($r('app.string.topic_detail_agree_count', thread.agreeNum)))
             .fontSize(11)
+            .maxLines(1)
             .fontColor($r('app.color.text_caption'))
+            .margin({ top: 2, bottom: 2 })
         }
         .width('100%')
-        .margin({ top: 8 })
+        .margin({ top: 6 })
       }
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start)

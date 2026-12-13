@@ -175,18 +175,22 @@ export struct ThreadStorePage {
   /** 左滑删除按钮 Builder（swipeAction end 区） */
   @Builder
   UnfavoriteButton(thread: ThreadInfo) {
-    Row() {
+    Column({ space: 4 }) {
       SymbolGlyph($r('sys.symbol.trash'))
         .fontSize(20)
         .fontColor([Color.White])
       Text($r('app.string.thread_store_remove_action'))
-        .fontSize(13)
+        .fontSize(12)
+        .minFontSize(10)
+        .maxFontSize(12)
+        .maxLines(1)
         .fontColor(Color.White)
-        .margin({ left: 4 })
     }
-    .width(72)
+    .width(80)
     .height('100%')
+    .padding({ left: 6, right: 6 })
     .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Center)
     .backgroundColor($r('app.color.error'))
     .borderRadius(8)
     .onClick(() => {

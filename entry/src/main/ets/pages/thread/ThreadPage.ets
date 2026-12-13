@@ -61,11 +61,10 @@ const FIRST_FLOOR_NUMBER: number = 1;
 const SCROLL_TO_NEW_REPLY_INDEX: number = 1;
 // #194 HdsNavDestination titleBar 高度（mini 模式约 48vp），用于内容区顶部占位避让
 const TITLE_BAR_HEIGHT: number = 48;
-// 悬浮底栏高度（HdsTabs barHeight）
-const FLOATING_BAR_HEIGHT: number = 50;
-// 悬浮底栏侧边距（HdsTabs barFloatingStyle.barSideMargin，左右各 32vp 留白让胶囊脱离屏幕边缘）
-// 2026-07-27 增大留白：24vp 视觉效果不明显，提到 32vp 让胶囊明显脱离屏幕边缘
-const FLOATING_BAR_SIDE_MARGIN: number = 32;
+// 悬浮底栏高度（HdsTabs barHeight，54vp 给图标+文字留足纵向呼吸感防截断）
+const FLOATING_BAR_HEIGHT: number = 54;
+// 悬浮底栏侧边距（与 MainPage 对齐 16vp，释放横向空间避免按钮小字截断）
+const FLOATING_BAR_SIDE_MARGIN: number = 16;
 // 悬浮底栏底部边距（HdsTabs barFloatingStyle.barBottomMargin，上抬 20vp 离屏幕底部）
 const FLOATING_BAR_BOTTOM_MARGIN: number = 20;
 // #252 楼中楼预览最多渲染条数（对齐安卓版 ThreadPage.kt 预览数量限制，避免服务端返回过多撑爆卡片）
@@ -566,14 +565,14 @@ struct PostItem {
               .hitTestBehavior(HitTestMode.Transparent)
 
             Column() {
-              Row({ space: 6 }) {
+              Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
                 Text(this.displayAuthorName)
                   .fontSize(14)
                   .fontColor($r('app.color.text_primary'))
                   .fontWeight(600)
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  .constraintSize({ maxWidth: '58%' })
+                  .margin({ right: 6, top: 1, bottom: 1 })
 
                 AuthorBadgesRow({
                   isAuthor: this.isAuthor,
@@ -583,7 +582,6 @@ struct PostItem {
                   themeState: this.themeState
                 })
               }
-              .alignItems(VerticalAlign.Center)
 
               Text(formatRelativeTime(this.post.createTime))
                 .fontSize(12)
@@ -608,6 +606,10 @@ struct PostItem {
             if (this.normalizedFloor > 0) {
               Text($r('app.string.floor_label', this.normalizedFloor))
                 .fontSize(11)
+                .minFontSize(9)
+                .maxFontSize(11)
+                .maxLines(1)
+                .flexShrink(0)
                 .fontWeight(FontWeight.Medium)
                 .fontColor($r('app.color.text_caption'))
                 .padding({ left: 7, right: 7, top: 2, bottom: 2 })
@@ -869,6 +871,8 @@ struct PostItem {
               .hitTestBehavior(HitTestMode.Transparent)
             Text($r('app.string.reply_button_label'))
               .fontSize(12)
+              .maxLines(1)
+              .flexShrink(0)
               .fontColor($r('app.color.text_secondary'))
               .hitTestBehavior(HitTestMode.Transparent)
           }
@@ -1920,23 +1924,27 @@ export struct ThreadPage {
   @Builder
   FloatingTabBar() {
     Row({ space: 0 }) {
-      // 回复区（左）：写评论入口
-      Row({ space: 8 }) {
+      // 回复区（左）：写评论入口（自适应字号避免窄屏/大字号截断成"写..."）
+      Row({ space: 6 }) {
         Image($r('app.media.ic_message'))
-          .width(20)
-          .height(20)
+          .width(18)
+          .height(18)
           .fillColor($r('app.color.text_primary'))
           .syncLoad(true)
           .interpolation(ImageInterpolation.Low)
+          .flexShrink(0)
         Text($r('app.string.reply_hint'))
-          .fontSize(16)
+          .fontSize(14)
+          .minFontSize(11)
+          .maxFontSize(14)
           .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.text_primary'))
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
       }
-      .layoutWeight(2)
+      .layoutWeight(1.5)
       .height('100%')
+      .padding({ left: 8, right: 4 })
       .justifyContent(FlexAlign.Center)
       .alignItems(VerticalAlign.Center)
       .hitTestBehavior(HitTestMode.Block)
@@ -1944,19 +1952,18 @@ export struct ThreadPage {
         this.openReplyBox();
       })
 
-      // 细分隔线：视觉分隔回复区与工具区，1vp 宽 + 20vp 高 + 半透明 divider 色
-      // 两侧加 16vp margin 拉开回复区与工具区距离，避免图标紧贴分割线
+      // 细分隔线：视觉分隔回复区与工具区，精简左右留白释放按钮文字空间
       Divider()
         .vertical(true)
         .strokeWidth(1)
         .height(20)
         .color($r('app.color.divider'))
         .opacity(0.6)
-        .margin({ left: 16, right: 16 })
+        .margin({ left: 8, right: 8 })
 
       // 工具区（右）：评论数 + 点赞 + 收藏 + 分享
       Row({ space: 0 }) {
-        // 评论数（点击滚到底部，纵向布局：图标在上数字在下）
+        // 评论数（点击在主帖与评论区之间智能定位）
         Column() {
           Image($r('app.media.ic_message'))
             .width(16)
@@ -1966,6 +1973,8 @@ export struct ThreadPage {
             .interpolation(ImageInterpolation.Low)
           Text(formatCount(this.threadReplyNum))
             .fontSize(11)
+            .minFontSize(9)
+            .maxFontSize(11)
             .fontColor($r('app.color.text_secondary'))
             .fontWeight(FontWeight.Medium)
             .maxLines(1)
@@ -1981,7 +1990,7 @@ export struct ThreadPage {
           this.jumpToCommentsOrTop();
         })
 
-        // 点赞（主题帖 objType=3，乐观更新 + 失败回滚，纵向布局：图标在上数字在下）
+        // 点赞（主题帖 objType=3，乐观更新 + 失败回滚）
         Column() {
           Image($r('app.media.ic_like'))
             .width(16)
@@ -1991,6 +2000,8 @@ export struct ThreadPage {
             .interpolation(ImageInterpolation.Low)
           Text(formatCount(this.threadAgreeNum))
             .fontSize(11)
+            .minFontSize(9)
+            .maxFontSize(11)
             .fontColor(this.threadIsAgreed ? this.themeState.accentText : $r('app.color.text_secondary'))
             .fontWeight(FontWeight.Medium)
             .maxLines(1)
@@ -2008,7 +2019,7 @@ export struct ThreadPage {
           });
         })
 
-        // 收藏（纵向布局：图标在上，显示文字"收藏"在下）
+        // 收藏（纵向布局：图标在上，文字自适应字号不截断）
         Column() {
           Image($r('app.media.ic_star'))
             .width(16)
@@ -2018,6 +2029,9 @@ export struct ThreadPage {
             .interpolation(ImageInterpolation.Low)
           Text($r('app.string.menu_favorite'))
             .fontSize(11)
+            .minFontSize(9)
+            .maxFontSize(11)
+            .maxLines(1)
             .fontColor(this.isFavorited ? this.themeState.accentText : $r('app.color.text_secondary'))
             .margin({ top: 2 })
         }
@@ -2032,7 +2046,7 @@ export struct ThreadPage {
           });
         })
 
-        // 分享（纵向布局：图标在上，显示文字"分享"在下）
+        // 分享（纵向布局：图标在上，文字自适应字号不截断）
         Column() {
           Image($r('app.media.ic_share'))
             .width(16)
@@ -2042,6 +2056,9 @@ export struct ThreadPage {
             .interpolation(ImageInterpolation.Low)
           Text($r('app.string.menu_share'))
             .fontSize(11)
+            .minFontSize(9)
+            .maxFontSize(11)
+            .maxLines(1)
             .fontColor($r('app.color.text_secondary'))
             .margin({ top: 2 })
         }
@@ -2056,6 +2073,7 @@ export struct ThreadPage {
       }
       .layoutWeight(3)
       .height('100%')
+      .padding({ right: 6 })
       .justifyContent(FlexAlign.SpaceEvenly)
       .alignItems(VerticalAlign.Center)
     }
@@ -2104,48 +2122,63 @@ export struct ThreadPage {
     if (this.threadTitle.length > 0 && !this.isImmersiveMode) {
       ListItem() {
         Column({ space: 8 }) {
-          Row() {
-            Text(this.threadReplyNum > 0
-              ? getResourceString($r('app.string.comment_section_count', formatCount(this.threadReplyNum)))
-              : getResourceString($r('app.string.comment_section_title')))
-              .fontSize(14)
-              .fontWeight(600)
-              .fontColor($r('app.color.text_primary'))
-
-            Blank()
-
-            // 一键「只看楼主」胶囊
-            Text($r('app.string.menu_see_lz'))
-              .fontSize(12)
-              .fontWeight(this.onlyAuthorMode ? FontWeight.Medium : FontWeight.Normal)
-              .fontColor(this.onlyAuthorMode ? this.themeState.accentText : $r('app.color.text_secondary'))
-              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-              .backgroundColor(this.onlyAuthorMode ? this.themeState.badgeBg : $r('app.color.card_background'))
-              .border({
-                width: BORDER_HAIRLINE,
-                color: this.onlyAuthorMode ? this.themeState.accentText : $r('app.color.divider')
-              })
-              .borderRadius(RADIUS_PILL)
-              .hitTestBehavior(HitTestMode.Block)
-              .onClick(() => {
-                VibratorUtil.light();
-                this.toggleOnlyAuthor();
-              })
-
-            // 正序 / 倒序 / 热门 分段排序胶囊
-            Row({ space: 2 }) {
-              this.SortSegmentChip($r('app.string.menu_sort_asc'), SORT_ASC)
-              this.SortSegmentChip($r('app.string.menu_sort_desc'), SORT_DESC)
-              this.SortSegmentChip($r('app.string.menu_sort_hot'), SORT_HOT)
+          // 响应式自动换行：宽屏单行排布，窄屏/大字号/大评论数时右侧筛选组整组优雅换行，杜绝小字截断与竖拆
+          Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center }) {
+            Row({ space: 6 }) {
+              Row()
+                .width(3)
+                .height(14)
+                .borderRadius(2)
+                .backgroundColor(this.themeState.accentText)
+              Text(this.threadReplyNum > 0
+                ? getResourceString($r('app.string.comment_section_count', formatCount(this.threadReplyNum)))
+                : getResourceString($r('app.string.comment_section_title')))
+                .fontSize(14)
+                .fontWeight(600)
+                .fontColor($r('app.color.text_primary'))
+                .maxLines(1)
             }
-            .padding(2)
-            .backgroundColor($r('app.color.comment_surface'))
-            .border({ width: BORDER_HAIRLINE, color: $r('app.color.comment_surface_border') })
-            .borderRadius(RADIUS_PILL)
-            .margin({ left: 8 })
+            .alignItems(VerticalAlign.Center)
+            .margin({ top: 3, bottom: 3, right: 8 })
+
+            Row({ space: 6 }) {
+              // 一键「只看楼主」胶囊
+              Text($r('app.string.menu_see_lz'))
+                .fontSize(12)
+                .minFontSize(10)
+                .maxFontSize(12)
+                .maxLines(1)
+                .flexShrink(0)
+                .fontWeight(this.onlyAuthorMode ? FontWeight.Medium : FontWeight.Normal)
+                .fontColor(this.onlyAuthorMode ? this.themeState.accentText : $r('app.color.text_secondary'))
+                .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                .backgroundColor(this.onlyAuthorMode ? this.themeState.badgeBg : $r('app.color.card_background'))
+                .border({
+                  width: BORDER_HAIRLINE,
+                  color: this.onlyAuthorMode ? this.themeState.accentText : $r('app.color.divider')
+                })
+                .borderRadius(RADIUS_PILL)
+                .hitTestBehavior(HitTestMode.Block)
+                .onClick(() => {
+                  VibratorUtil.light();
+                  this.toggleOnlyAuthor();
+                })
+
+              // 正序 / 倒序 / 热门 分段排序胶囊
+              Row({ space: 2 }) {
+                this.SortSegmentChip($r('app.string.menu_sort_asc'), SORT_ASC)
+                this.SortSegmentChip($r('app.string.menu_sort_desc'), SORT_DESC)
+                this.SortSegmentChip($r('app.string.menu_sort_hot'), SORT_HOT)
+              }
+              .padding(2)
+              .backgroundColor($r('app.color.comment_surface'))
+              .border({ width: BORDER_HAIRLINE, color: $r('app.color.comment_surface_border') })
+              .borderRadius(RADIUS_PILL)
+            }
+            .alignItems(VerticalAlign.Center)
+            .margin({ top: 3, bottom: 3 })
           }
           .width('100%')
-          .alignItems(VerticalAlign.Center)
 
           // "只看 TA" 激活提示条
           if (this.filterAuthorUid > 0) {
@@ -2160,6 +2193,8 @@ export struct ThreadPage {
 
               Text($r('app.string.comment_clear_filter'))
                 .fontSize(12)
+                .maxLines(1)
+                .flexShrink(0)
                 .fontWeight(FontWeight.Medium)
                 .fontColor($r('app.color.text_secondary'))
                 .padding({ left: 10, right: 2, top: 2, bottom: 2 })
@@ -2179,7 +2214,7 @@ export struct ThreadPage {
         .width('100%')
         .padding({ left: 2, right: 2, top: 2, bottom: 2 })
       }
-      .margin({ top: 0, bottom: 10 })
+      .margin({ top: 2, bottom: 10 })
     }
   }
 
@@ -2187,6 +2222,10 @@ export struct ThreadPage {
   SortSegmentChip(label: Resource, sortValue: number) {
     Text(label)
       .fontSize(11.5)
+      .minFontSize(10)
+      .maxFontSize(11.5)
+      .maxLines(1)
+      .flexShrink(0)
       .fontWeight(this.sortOrder === sortValue ? FontWeight.Medium : FontWeight.Normal)
       .fontColor(this.sortOrder === sortValue ? this.themeState.accentText : $r('app.color.text_secondary'))
       .padding({ left: 8, right: 8, top: 4, bottom: 4 })
@@ -2414,204 +2453,219 @@ export struct ThreadPage {
     if (this.threadTitle.length > 0) {
       ListItem() {
         Column() {
-          // 楼主作者信息行（非沉浸模式下展示，点击直达楼主主页）
-          if (!this.isImmersiveMode && (this.threadAuthor.uid > 0 || this.threadAuthor.name.length > 0 || this.threadAuthor.nickname.length > 0)) {
-            Row() {
-              Image(getAvatarImageUrl(this.threadAuthor.avatar, this.imageLoadTypeState.value, this.isWifiState.value))
-                .width(34)
-                .height(34)
-                .borderRadius(17)
-                .objectFit(ImageFit.Cover)
-                .backgroundColor($r('app.color.input_background'))
-                .alt($r('app.media.startIcon'))
-                .border({ width: 1.5, color: this.themeState.accentText })
-                .syncLoad(false)
-                .interpolation(ImageInterpolation.Low)
-                .onError(() => { /* 头像加载失败静默处理 */ })
-                .hitTestBehavior(HitTestMode.Transparent)
+          // 楼主原帖顶部强调色细条（快速与下方纯白/深灰评论卡片形成视觉区隔）
+          Row()
+            .width('100%')
+            .height(3)
+            .backgroundColor(this.themeState.accentText)
+            .opacity(0.85)
 
+          Column() {
+            // 楼主作者信息行（非沉浸模式下展示，点击直达楼主主页）
+            if (!this.isImmersiveMode && (this.threadAuthor.uid > 0 || this.threadAuthor.name.length > 0 || this.threadAuthor.nickname.length > 0)) {
+              Row() {
+                Image(getAvatarImageUrl(this.threadAuthor.avatar, this.imageLoadTypeState.value, this.isWifiState.value))
+                  .width(34)
+                  .height(34)
+                  .borderRadius(17)
+                  .objectFit(ImageFit.Cover)
+                  .backgroundColor($r('app.color.input_background'))
+                  .alt($r('app.media.startIcon'))
+                  .border({ width: 1.5, color: this.themeState.accentText })
+                  .syncLoad(false)
+                  .interpolation(ImageInterpolation.Low)
+                  .onError(() => { /* 头像加载失败静默处理 */ })
+                  .hitTestBehavior(HitTestMode.Transparent)
+
+                Column() {
+                  Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+                    Text(resolveAuthorDisplayName(this.threadAuthor))
+                      .fontSize(14)
+                      .fontWeight(600)
+                      .fontColor($r('app.color.text_primary'))
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .margin({ right: 6, top: 1, bottom: 1 })
+
+                    AuthorBadgesRow({
+                      isAuthor: true,
+                      isBawu: this.threadAuthor.isBawu,
+                      level: this.threadAuthor.level,
+                      themeState: this.themeState
+                    })
+                  }
+
+                  if (this.threadCreateTime > 0) {
+                    Text(formatRelativeTime(this.threadCreateTime))
+                      .fontSize(12)
+                      .fontColor($r('app.color.text_caption'))
+                      .margin({ top: 1 })
+                  }
+                }
+                .alignItems(HorizontalAlign.Start)
+                .margin({ left: 10 })
+                .layoutWeight(1)
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
+              .margin({ bottom: 10 })
+              .hitTestBehavior(HitTestMode.Transparent)
+              .onClick(() => {
+                if (this.threadAuthor.uid > 0 || this.threadAuthor.portrait.length > 0) {
+                  this.navigateToUserProfile(
+                    this.threadAuthor.portrait,
+                    this.threadAuthor.name,
+                    this.threadAuthor.uid
+                  );
+                }
+              })
+            }
+
+            Text(this.threadTitle)
+              .fontSize(18)
+              .fontWeight(600)
+              .fontColor($r('app.color.text_primary'))
+              .lineHeight(26)
+
+            // 楼主正文 fragments（复用 RichContentText，修复表情 https Bug 并接入 SafeLinkUtil）
+            if (this.firstPostFragments.length > 0) {
               Column() {
-                Row({ space: 6 }) {
-                  Text(resolveAuthorDisplayName(this.threadAuthor))
-                    .fontSize(14)
-                    .fontWeight(600)
-                    .fontColor($r('app.color.text_primary'))
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    .constraintSize({ maxWidth: '60%' })
+                RichContentText({
+                  fragments: this.firstPostFragments,
+                  themeState: this.themeState,
+                  fontSize: 15,
+                  lineHeight: 24,
+                  textColor: $r('app.color.text_primary'),
+                  emojiSize: 20,
+                  onAtClick: (uid: number, name: string) => {
+                    this.navigateToUserProfile('', name, uid);
+                  },
+                  onLinkClick: (link: string) => {
+                    this.handleLinkClick(link);
+                  }
+                })
+              }
+              .width('100%')
+              .margin({ top: 10 })
+            }
 
-                  AuthorBadgesRow({
-                    isAuthor: true,
-                    isBawu: this.threadAuthor.isBawu,
-                    level: this.threadAuthor.level,
-                    themeState: this.themeState
-                  })
+            // 楼主图片 mediaList（缩略图，点击跳转 ImageViewerPage）
+            if (this.firstPostMediaList.length > 0) {
+              Flex({ direction: FlexDirection.Row, wrap: FlexWrap.Wrap }) {
+                ForEach(this.firstPostMediaList, (media: MediaInfo, index: number) => {
+                  Row() {
+                    this.FirstPostMediaImage(index, this.firstPostMediaList.length === 1)
+                  }
+                  .width(this.firstPostMediaList.length === 1 ? '100%' : '48%')
+                  .margin({ right: index % 2 === 0 && this.firstPostMediaList.length > 1 ? '4%' : 0, bottom: 4 })
+                }, (media: MediaInfo, idx: number) => `${media.url}_${idx}`)
+              }
+              .width('100%')
+              .margin({ top: 10 })
+            }
+
+            // #151 楼主帖视频碎片渲染（走预提取列表，无视频时 0 开销跳过）
+            if (this.firstPostVideoFragments.length > 0) {
+              ForEach(this.firstPostVideoFragments, (frag: ContentFragment, idx: number) => {
+                VideoCoverPlaceholder({
+                  videoUrl: frag.videoUrl,
+                  coverUrl: frag.coverUrl,
+                  videoWidth: frag.videoWidth,
+                  videoHeight: frag.videoHeight,
+                  imageLoadType: this.imageLoadTypeState.value,
+                  isWifi: this.isWifiState.value,
+                  themeState: this.themeState
+                })
+                  .margin({ top: 10 })
+              }, (frag: ContentFragment, idx: number) => `firstpost_video_${idx}_${frag.videoUrl}`)
+            }
+
+            Row() {
+              if (this.threadViewNum > 0) {
+                Row() {
+                  Image($r('app.media.ic_eye'))
+                    .width(14)
+                    .height(14)
+                    .fillColor($r('app.color.text_caption'))
+                    .syncLoad(true)
+                    .interpolation(ImageInterpolation.Low)
+                    .hitTestBehavior(HitTestMode.Transparent)
+                  Text(formatCount(this.threadViewNum))
+                    .fontSize(12)
+                    .maxLines(1)
+                    .fontColor($r('app.color.text_caption'))
+                    .margin({ left: 3 })
                 }
                 .alignItems(VerticalAlign.Center)
-
-                if (this.threadCreateTime > 0) {
-                  Text(formatRelativeTime(this.threadCreateTime))
-                    .fontSize(12)
-                    .fontColor($r('app.color.text_caption'))
-                    .margin({ top: 1 })
-                }
               }
-              .alignItems(HorizontalAlign.Start)
-              .margin({ left: 10 })
-              .layoutWeight(1)
-            }
-            .width('100%')
-            .alignItems(VerticalAlign.Center)
-            .margin({ bottom: 10 })
-            .hitTestBehavior(HitTestMode.Transparent)
-            .onClick(() => {
-              if (this.threadAuthor.uid > 0 || this.threadAuthor.portrait.length > 0) {
-                this.navigateToUserProfile(
-                  this.threadAuthor.portrait,
-                  this.threadAuthor.name,
-                  this.threadAuthor.uid
-                );
-              }
-            })
-          }
-
-          Text(this.threadTitle)
-            .fontSize(18)
-            .fontWeight(600)
-            .fontColor($r('app.color.text_primary'))
-            .lineHeight(26)
-
-          // 楼主正文 fragments（复用 RichContentText，修复表情 https Bug 并接入 SafeLinkUtil）
-          if (this.firstPostFragments.length > 0) {
-            Column() {
-              RichContentText({
-                fragments: this.firstPostFragments,
-                themeState: this.themeState,
-                fontSize: 15,
-                lineHeight: 24,
-                textColor: $r('app.color.text_primary'),
-                emojiSize: 20,
-                onAtClick: (uid: number, name: string) => {
-                  this.navigateToUserProfile('', name, uid);
-                },
-                onLinkClick: (link: string) => {
-                  this.handleLinkClick(link);
-                }
-              })
-            }
-            .width('100%')
-            .margin({ top: 10 })
-          }
-
-          // 楼主图片 mediaList（缩略图，点击跳转 ImageViewerPage）
-          if (this.firstPostMediaList.length > 0) {
-            Flex({ direction: FlexDirection.Row, wrap: FlexWrap.Wrap }) {
-              ForEach(this.firstPostMediaList, (media: MediaInfo, index: number) => {
-                Row() {
-                  this.FirstPostMediaImage(index, this.firstPostMediaList.length === 1)
-                }
-                .width(this.firstPostMediaList.length === 1 ? '100%' : '48%')
-                .margin({ right: index % 2 === 0 && this.firstPostMediaList.length > 1 ? '4%' : 0, bottom: 4 })
-              }, (media: MediaInfo, idx: number) => `${media.url}_${idx}`)
-            }
-            .width('100%')
-            .margin({ top: 10 })
-          }
-
-          // #151 楼主帖视频碎片渲染（走预提取列表，无视频时 0 开销跳过）
-          if (this.firstPostVideoFragments.length > 0) {
-            ForEach(this.firstPostVideoFragments, (frag: ContentFragment, idx: number) => {
-              VideoCoverPlaceholder({
-                videoUrl: frag.videoUrl,
-                coverUrl: frag.coverUrl,
-                videoWidth: frag.videoWidth,
-                videoHeight: frag.videoHeight,
-                imageLoadType: this.imageLoadTypeState.value,
-                isWifi: this.isWifiState.value,
-                themeState: this.themeState
-              })
-                .margin({ top: 10 })
-            }, (frag: ContentFragment, idx: number) => `firstpost_video_${idx}_${frag.videoUrl}`)
-          }
-
-          Row() {
-            if (this.threadViewNum > 0) {
               Row() {
-                Image($r('app.media.ic_eye'))
+                Image($r('app.media.ic_message'))
                   .width(14)
                   .height(14)
                   .fillColor($r('app.color.text_caption'))
                   .syncLoad(true)
                   .interpolation(ImageInterpolation.Low)
                   .hitTestBehavior(HitTestMode.Transparent)
-                Text(formatCount(this.threadViewNum))
+                Text(formatCount(this.threadReplyNum))
                   .fontSize(12)
+                  .maxLines(1)
                   .fontColor($r('app.color.text_caption'))
                   .margin({ left: 3 })
               }
               .alignItems(VerticalAlign.Center)
-            }
-            Row() {
-              Image($r('app.media.ic_message'))
-                .width(14)
-                .height(14)
-                .fillColor($r('app.color.text_caption'))
-                .syncLoad(true)
-                .interpolation(ImageInterpolation.Low)
-                .hitTestBehavior(HitTestMode.Transparent)
-              Text(formatCount(this.threadReplyNum))
-                .fontSize(12)
-                .fontColor($r('app.color.text_caption'))
-                .margin({ left: 3 })
-            }
-            .alignItems(VerticalAlign.Center)
-            .margin({ left: this.threadViewNum > 0 ? 12 : 0 })
+              .margin({ left: this.threadViewNum > 0 ? 12 : 0 })
 
-            if (this.isImmersiveMode && this.threadCreateTime > 0) {
-              Text(formatRelativeTime(this.threadCreateTime))
-                .fontSize(12)
-                .fontColor($r('app.color.text_caption'))
-                .margin({ left: 12 })
-            }
-
-            Blank()
-
-            // #69 主题帖点赞按钮（SymbolGlyph + BounceSymbolEffect + 真乐观更新）
-            Row({ space: 4 }) {
-              SymbolGlyph(this.threadIsAgreed ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
-                .fontSize(16)
-                .fontColor([this.threadIsAgreed ? this.themeState.accentText : $r('app.color.text_caption')])
-                .symbolEffect(new BounceSymbolEffect(EffectScope.WHOLE, EffectDirection.UP), this.threadAgreeTrigger)
-                .hitTestBehavior(HitTestMode.Transparent)
-              if (this.threadAgreeNum > 0) {
-                Text(formatCount(this.threadAgreeNum))
+              if (this.isImmersiveMode && this.threadCreateTime > 0) {
+                Text(formatRelativeTime(this.threadCreateTime))
                   .fontSize(12)
-                  .fontWeight(this.threadIsAgreed ? FontWeight.Medium : FontWeight.Normal)
-                  .fontColor(this.threadIsAgreed ? this.themeState.accentText : $r('app.color.text_caption'))
+                  .maxLines(1)
+                  .fontColor($r('app.color.text_caption'))
+                  .margin({ left: 12 })
               }
+
+              Blank()
+
+              // #69 主题帖点赞按钮（SymbolGlyph + BounceSymbolEffect + 真乐观更新）
+              Row({ space: 4 }) {
+                SymbolGlyph(this.threadIsAgreed ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
+                  .fontSize(16)
+                  .fontColor([this.threadIsAgreed ? this.themeState.accentText : $r('app.color.text_caption')])
+                  .symbolEffect(new BounceSymbolEffect(EffectScope.WHOLE, EffectDirection.UP), this.threadAgreeTrigger)
+                  .hitTestBehavior(HitTestMode.Transparent)
+                if (this.threadAgreeNum > 0) {
+                  Text(formatCount(this.threadAgreeNum))
+                    .fontSize(12)
+                    .maxLines(1)
+                    .fontWeight(this.threadIsAgreed ? FontWeight.Medium : FontWeight.Normal)
+                    .fontColor(this.threadIsAgreed ? this.themeState.accentText : $r('app.color.text_caption'))
+                }
+              }
+              .alignItems(VerticalAlign.Center)
+              .padding({ left: 8, right: 2, top: 4, bottom: 4 })
+              .hitTestBehavior(HitTestMode.Block)
+              .onClick(() => {
+                this.handleThreadAgree().catch((err: Error) => {
+                  Logger.error(TAG, `[ThreadPage] handleThreadAgree failed: ${err.message}`);
+                });
+              })
             }
-            .alignItems(VerticalAlign.Center)
-            .padding({ left: 8, right: 2, top: 4, bottom: 4 })
-            .hitTestBehavior(HitTestMode.Block)
-            .onClick(() => {
-              this.handleThreadAgree().catch((err: Error) => {
-                Logger.error(TAG, `[ThreadPage] handleThreadAgree failed: ${err.message}`);
-              });
-            })
+            .width('100%')
+            .margin({ top: 12 })
+            .padding({ top: 10 })
+            .border({ width: { top: BORDER_HAIRLINE }, color: $r('app.color.op_post_border') })
           }
           .width('100%')
-          .margin({ top: 12 })
-          .padding({ top: 10 })
-          .border({ width: { top: BORDER_HAIRLINE }, color: $r('app.color.divider') })
+          .padding({ left: 16, right: 16, top: 14, bottom: 12 })
+          .alignItems(HorizontalAlign.Start)
         }
         .width('100%')
-        .padding({ left: 16, right: 16, top: 14, bottom: 12 })
-        .backgroundColor($r('app.color.card_background'))
+        .backgroundColor($r('app.color.op_post_background'))
         .borderRadius(RADIUS_CARD)
-        .border({ width: BORDER_HAIRLINE, color: $r('app.color.divider') })
+        .border({ width: 0.75, color: $r('app.color.op_post_border') })
+        .clip(true)
         .alignItems(HorizontalAlign.Start)
       }
-      .margin({ top: 0, bottom: 12 })
+      .margin({ top: 0, bottom: 14 })
     }
   }
 
@@ -2915,16 +2969,15 @@ export struct ThreadPage {
     // 内嵌回复框（bindSheet 半模态）
     // #93 修复回复工具栏不跟键盘上移：
     .bindSheet($$this.showReplySheet, this.ReplySheetBuilder(), {
-      // #240 沉浸式 sheet：移除系统三件套（title/dragBar/showClose），改 SheetSize.LARGE 接近全屏
-      // 顶部约 80vp 空隙保留可见下层帖子上下文；自定义顶栏由 ReplyBox 内部 @Builder TopBar() 提供（#242 实施）
-      height: SheetSize.LARGE,
+      // 默认紧凑自适应高度（ReplyBox 内部默认 120vp 舒适输入高度，支持拖拽顶柄或点击按钮手动调高）
+      height: SheetSize.FIT_CONTENT,
+      dragBar: false,
       backgroundColor: $r('app.color.card_background'),
       // #296 应用级沉浸光感开启后显式关闭本 sheet 材质：输入面需稳定对比度，
       // 接近全屏的实时模糊 GPU/功耗开销大；API<26 设备返回 undefined 行为不变
       systemMaterial: resolveReplySheetMaterial(),
       showClose: false,
-      // 沉浸式全屏窗口下内置键盘避让（TRANSLATE_AND_RESIZE / RESIZE_ONLY）实测均不压缩 LARGE 面板，
-      // 置 NONE 关闭，由 ReplyBox 监听 keyboardHeightChange 手动加底部 padding 避让
+      // 沉浸式全屏窗口下内置键盘避让实测不稳定，置 NONE 关闭，由 ReplyBox 监听 keyboardHeightChange 手动避让
       keyboardAvoidMode: SheetKeyboardAvoidMode.NONE,
       onAppear: () => {
         // #84 sheet 出现后主动让 TextArea 获焦，触发输入法弹出

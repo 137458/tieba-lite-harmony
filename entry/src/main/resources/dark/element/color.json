@@ -61,6 +61,14 @@
       "value": "#464E5F"
     },
     {
+      "name": "op_post_background",
+      "value": "#222733"
+    },
+    {
+      "name": "op_post_border",
+      "value": "#364055"
+    },
+    {
       "name": "badge_level_bg",
       "value": "#23304A"
     },

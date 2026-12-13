@@ -75,6 +75,12 @@
     { "name": "subposts_reply_placeholder", "value": "Write a nested reply..." },
     { "name": "subposts_parent_floor_badge", "value": "Original Floor" },
     { "name": "reply_draft_restored", "value": "Restored unsent draft" },
-    { "name": "reply_clear_content", "value": "Clear" }
+    { "name": "reply_clear_content", "value": "Clear" },
+    { "name": "sign_all_starting", "value": "Preparing one-click sign-in..." },
+    { "name": "sign_all_progress", "value": "Signing in %1$d/%2$d" },
+    { "name": "sign_all_progress_with_name", "value": "Signing %1$d/%2$d · %3$s" },
+    { "name": "forum_signing_short", "value": "Signing" },
+    { "name": "reply_expand_editor", "value": "Expand editor" },
+    { "name": "reply_collapse_editor", "value": "Compact editor" }
   ]
 }
