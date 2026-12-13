@@ -293,24 +293,28 @@ struct FollowForumItem {
             .fontColor($r('app.color.text_primary'))
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .flexShrink(1)
 
-          // 等级 pill：11px 600，primary_light 背景
+          // 等级 pill：11px 600，高对比度 badgeBg 背景，禁止挤压换行
           Text(`Lv.${this.forum.level}`)
             .fontSize(11)
+            .maxLines(1)
+            .flexShrink(0)
             .fontWeight(600)
-            .fontColor(this.themeState.primary)
-            .backgroundColor(this.themeState.primary_light)
+            .fontColor(this.themeState.accentText)
+            .backgroundColor(this.themeState.badgeBg)
             .borderRadius(6)
             .padding({ left: 7, right: 7, top: 1, bottom: 1 })
             .margin({ left: 6 })
 
           // 签到状态 pill 已移到右侧（签到按钮区域），避免重复展示
         }
+        .width('100%')
         .alignItems(VerticalAlign.Center)
       }
       .alignItems(HorizontalAlign.Start)
       .layoutWeight(1)
-      .margin({ left: 12 })
+      .margin({ left: 12, right: 8 })
 
       // 右侧：签到按钮（未签到）/ 已签到 pill（已签到）
       // issue 功能2：替换原 chevron 箭头，签到状态直接在右侧体现
@@ -319,6 +323,8 @@ struct FollowForumItem {
         // 已签到 pill：不可点击，仅展示
         Text($r('app.string.forum_signed'))
           .fontSize(11)
+          .maxLines(1)
+          .flexShrink(0)
           .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.success'))
           .backgroundColor($r('app.color.success_light'))
@@ -328,11 +334,13 @@ struct FollowForumItem {
           .hitTestBehavior(HitTestMode.Transparent)
       } else {
         // 签到按钮：可点击，调用 signForum
-        Text(this.signingForumName === this.forum.fname ? $r('app.string.loading') : $r('app.string.forum_sign'))
+        Text(this.signingForumName === this.forum.fname ? $r('app.string.forum_signing_short') : $r('app.string.forum_sign'))
           .fontSize(12)
+          .maxLines(1)
+          .flexShrink(0)
           .fontWeight(FontWeight.Medium)
-          .fontColor(this.themeState.primary)
-          .backgroundColor(this.themeState.primary_light)
+          .fontColor(this.themeState.accentText)
+          .backgroundColor(this.themeState.badgeBg)
           .borderRadius(6)
           .padding({ left: 10, right: 10, top: 4, bottom: 4 })
           // Block：阻止触控穿透到父 ListItem，避免签到时同时触发跳转

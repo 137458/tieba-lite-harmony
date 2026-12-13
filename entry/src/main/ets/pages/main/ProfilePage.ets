@@ -535,11 +535,14 @@ export struct ProfilePage {
           .fontColor($r('app.color.text_primary'))
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .flexShrink(1)
 
         // 超级会员标识（仅完整资料展示）
         if (this.profileLoaded && this.profile.isVip) {
           Text($r('app.string.vip_badge'))
             .fontSize(10)
+            .maxLines(1)
+            .flexShrink(0)
             .fontWeight(FontWeight.Bold)
             .fontColor(Color.White)
             .padding({ left: 8, right: 8, top: 2, bottom: 2 })
@@ -551,6 +554,8 @@ export struct ProfilePage {
             })
         }
       }
+      .constraintSize({ maxWidth: '100%' })
+      .justifyContent(FlexAlign.Center)
       .alignItems(VerticalAlign.Center)
       .margin({ top: 12 })
 

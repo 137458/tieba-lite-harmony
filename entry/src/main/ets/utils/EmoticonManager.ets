@@ -50,12 +50,25 @@ export class EmoticonManager {
   /** 缓存的所有表情列表 */
   private static emoticonList: EmoticonInfo[] | null = null;
 
+  /** 表情 id 安全字符集白名单：防 protobuf 恶意构造路径遍历（../）或 URL 注入（?/#） */
+  private static readonly SAFE_ID_PATTERN: RegExp = /^[a-zA-Z0-9_-]{1,64}$/;
+
+  /**
+   * 校验表情 id 是否安全合法
+   */
+  static isSafeEmoticonId(id: string): boolean {
+    return id.length > 0 && EmoticonManager.SAFE_ID_PATTERN.test(id);
+  }
+
   /**
    * 构造表情图 URL
    * @param id 表情 id（如 image_emoticon25）
-   * @returns 完整 CDN URL
+   * @returns 完整 CDN URL；非法 id 返回空串避免发起不可信请求
    */
   static getEmoticonUrl(id: string): string {
+    if (!EmoticonManager.isSafeEmoticonId(id)) {
+      return '';
+    }
     return EmoticonManager.CDN_BASE + id + '.png';
   }
 

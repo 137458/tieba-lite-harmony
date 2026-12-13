@@ -9,7 +9,7 @@ import { common } from '@kit.AbilityKit';
 import { systemShare } from '@kit.ShareKit';
 import { inputMethod } from '@kit.IMEKit';
 import { TiebaAPI } from '../../api/TiebaAPI';
-import { PostInfo, SubPostInfo, MediaInfo, ContentFragment, ContentFragmentType, SelfFollowForum, PageData } from '../../model/ForumModels';
+import { PostInfo, SubPostInfo, MediaInfo, ContentFragment, ContentFragmentType, SelfFollowForum, PageData, UserInfo } from '../../model/ForumModels';
 import { PbPageResult } from '../../proto/PbPageProto';
 import { ImageLoadTypeState, IsWifiState, ThreadFloatingBarState, connectImageLoadType, connectIsWifi, connectThreadFloatingBar, MaterialLevelState, connectMaterialLevel, ThreadCommentPreviewState, connectThreadCommentPreview } from '../../model/AppStorageV2Models';
 import { MATERIAL_TYPE_IMMERSIVE, resolveMaterialLevel, resolveReplySheetMaterial } from '../../theme/MaterialUtil';
@@ -26,12 +26,23 @@ import { getMediaImageUrl, getAvatarImageUrl, shouldLoad } from '../../utils/Ima
 import { generateAppLinkingUrl, buildThreadShareUrl } from '../../utils/AppLinkingUtil';
 import { VideoCoverPlaceholder } from '../../components/VideoPlayer';
 import { connectTheme, ThemeState } from '../../theme/ThemeManager';
-import { RADIUS_CARD, BORDER_HAIRLINE } from '../../theme/DesignTokens';
+import { RADIUS_SM, RADIUS_CARD, RADIUS_PILL, BORDER_HAIRLINE } from '../../theme/DesignTokens';
 import { VibratorUtil } from '../../utils/VibratorUtil';
 import { RouterUtil, ThreadNavParams, SubPostsNavParams, UserProfileNavParams, ImageViewerNavParams } from '../../utils/RouterUtil';
 import { Logger } from '../../utils/Logger';
 // #API26 碰一碰分享：注册/注销跨端轻碰事件，分享数据构造复用 buildThreadShareData
 import { registerKnockShare, unregisterKnockShare, buildHyperlinkShareData } from '../../utils/KnockShareUtil';
+import { RichContentText, SubPostPreviewLine, AuthorBadgesRow } from '../../components/RichContentText';
+import { handleSafeLinkClick, copyTextToClipboard } from '../../utils/SafeLinkUtil';
+import {
+  resolveAuthorDisplayName,
+  normalizeFloorNumber,
+  shouldCollapseLongComment,
+  isHotComment,
+  sortSubPostPreviews,
+  extractVideoFragments,
+  extractCopyableCommentText
+} from '../../utils/CommentRenderUtil';
 
 const TAG: string = 'ThreadPage';
 
@@ -50,17 +61,19 @@ const FIRST_FLOOR_NUMBER: number = 1;
 const SCROLL_TO_NEW_REPLY_INDEX: number = 1;
 // #194 HdsNavDestination titleBar 高度（mini 模式约 48vp），用于内容区顶部占位避让
 const TITLE_BAR_HEIGHT: number = 48;
-// 悬浮底栏高度（HdsTabs barHeight）
-const FLOATING_BAR_HEIGHT: number = 50;
-// 悬浮底栏侧边距（HdsTabs barFloatingStyle.barSideMargin，左右各 32vp 留白让胶囊脱离屏幕边缘）
-// 2026-07-27 增大留白：24vp 视觉效果不明显，提到 32vp 让胶囊明显脱离屏幕边缘
-const FLOATING_BAR_SIDE_MARGIN: number = 32;
+// 悬浮底栏高度（HdsTabs barHeight，54vp 给图标+文字留足纵向呼吸感防截断）
+const FLOATING_BAR_HEIGHT: number = 54;
+// 悬浮底栏侧边距（与 MainPage 对齐 16vp，释放横向空间避免按钮小字截断）
+const FLOATING_BAR_SIDE_MARGIN: number = 16;
 // 悬浮底栏底部边距（HdsTabs barFloatingStyle.barBottomMargin，上抬 20vp 离屏幕底部）
 const FLOATING_BAR_BOTTOM_MARGIN: number = 20;
 // #252 楼中楼预览最多渲染条数（对齐安卓版 ThreadPage.kt 预览数量限制，避免服务端返回过多撑爆卡片）
 const SUB_POST_PREVIEW_MAX: number = 3;
-// #252 楼中楼预览作者名为空时的兜底显示
-const SUB_POST_ANONYMOUS_NAME: string = '匿名';
+// 长评论折叠态最大显示行数
+const LONG_COMMENT_COLLAPSED_LINES: number = 8;
+// 排序枚举常量：0=正序 / 1=倒序 / 2=热门
+const SORT_DESC: number = 1;
+const SORT_HOT: number = 2;
 
 class ThreadViewModel extends BaseViewModel<PostInfo> {
   private tid: number = 0;
@@ -70,6 +83,7 @@ class ThreadViewModel extends BaseViewModel<PostInfo> {
   threadTitle: string = '';
   threadReplyNum: number = 0;
   threadAuthorUid: number = 0;
+  threadAuthor: UserInfo = new UserInfo();
   threadAgreeNum: number = 0;
   threadIsAgreed: boolean = false;
   threadForumName: string = '';
@@ -142,6 +156,7 @@ class ThreadViewModel extends BaseViewModel<PostInfo> {
   private updateThreadInfo(result: PbPageResult): void {
     this.threadTitle = result.thread.title;
     this.threadAuthorUid = result.thread.author.uid;
+    this.threadAuthor = result.thread.author;
     this.threadReplyNum = result.thread.replyNum;
     this.threadAgreeNum = result.thread.agreeNum;
     this.threadIsAgreed = result.thread.isAgreed;
@@ -295,6 +310,10 @@ struct PostItem {
   @Require @Param post: PostInfo;
   // 是否为楼主楼层（用 post.author.uid === thread.author.uid 判断，对齐原 APP，分页后仍正确）
   @Param isAuthor: boolean = false;
+  // 主题帖楼主 uid（用于楼中楼预览内标记楼主发言）
+  @Param threadAuthorUid: number = 0;
+  // 当前是否正在按本楼层作者筛选（"只看 TA"）
+  @Param isFilteredAuthor: boolean = false;
   // #72 沉浸模式（纯净阅读）：隐藏头像区，仅显示内容+操作按钮
   @Param immersiveMode: boolean = false;
   // #79 图片加载策略：由父组件从 AppStorageV2 传入
@@ -303,21 +322,153 @@ struct PostItem {
   @Event onAgreeClick?: (post: PostInfo) => void;
   @Event onDisagreeClick?: (post: PostInfo) => void;
   @Event onCommentClick?: () => void;
+  /** 直接回复此楼层（打开 ReplyBox，无需先跳转楼中楼列表） */
+  @Event onReplyClick?: (post: PostInfo) => void;
   // 点击作者区域（头像/名字）回调，跳转用户主页
   @Event onAuthorClick?: () => void;
   // #71 点击 @用户 回调，跳转被@用户的主页（uid + 昵称）
   @Event onAtClick?: (uid: number, name: string) => void;
+  /** 点击富文本链接（走 SafeLinkUtil 协议白名单校验与确认） */
+  @Event onLinkClick?: (link: string) => void;
+  /** "只看 TA" / "查看全部作者" 切换回调 */
+  @Event onFilterAuthorClick?: (uid: number, name: string) => void;
+  /** 复制帖子/楼层链接回调 */
+  @Event onCopyLinkClick?: (post: PostInfo) => void;
   // P1 性能优化：themeState 从父组件传入，避免每个 PostItem 实例都 connectTheme()
-  // 父组件 ThreadPage 只 connect 一次，传给所有 PostItem 复用
   @Require @Param themeState: ThemeState;
   @Param commentPreviewEnabled: boolean = true;
 
+  /** 手动折叠此楼层（借鉴 Reddit 折叠水楼/长回复） */
+  @Local isCollapsed: boolean = false;
+  /** 长评论是否已展开全文 */
+  @Local isContentExpanded: boolean = false;
+  /** 点赞/点踩矢量图标弹跳动效计数器 */
+  @Local agreeTrigger: number = 0;
+  @Local disagreeTrigger: number = 0;
+
+  @Computed
+  get displayAuthorName(): string {
+    return resolveAuthorDisplayName(this.post.author);
+  }
+
+  @Computed
+  get normalizedFloor(): number {
+    return normalizeFloorNumber(this.post.floor);
+  }
+
+  @Computed
+  get subPostPreviewList(): SubPostInfo[] {
+    return sortSubPostPreviews(this.post.subPostList, SUB_POST_PREVIEW_MAX);
+  }
+
+  @Computed
+  get videoFragments(): ContentFragment[] {
+    return extractVideoFragments(this.post.fragments);
+  }
+
+  @Computed
+  get isLongComment(): boolean {
+    return shouldCollapseLongComment(this.post.content);
+  }
+
+  @Computed
+  get isHot(): boolean {
+    return isHotComment(this.post.agreeNum, this.post.disagreeNum);
+  }
+
   aboutToReuse(params: Record<string, Object>): void {
+    // 复用时必须重置全部本地 UI 态，避免上一楼层折叠/展开或动效状态残留
+    this.isCollapsed = false;
+    this.isContentExpanded = false;
+    this.agreeTrigger = 0;
+    this.disagreeTrigger = 0;
   }
 
   // Toast 提示 helper（API 12+ 推荐用 UIContext.getPromptAction() 替代全局 promptAction）
   private showToast(message: string): void {
-    this.getUIContext().getPromptAction().showToast({ message });
+    try {
+      this.getUIContext().getPromptAction().showToast({ message });
+    } catch (err) {
+      Logger.warn(TAG, `[PostItem] showToast failed: ${(err as Error).message}`);
+    }
+  }
+
+  private copyPostText(): void {
+    const text: string = extractCopyableCommentText(this.post.fragments, this.post.content);
+    if (text.length === 0) {
+      this.showToast(getResourceString($r('app.string.copy_failed')));
+      return;
+    }
+    copyTextToClipboard(text).then((ok: boolean) => {
+      this.showToast(getResourceString(ok ? $r('app.string.copied_to_clipboard') : $r('app.string.copy_failed')));
+    });
+  }
+
+  private toggleCollapsed(): void {
+    VibratorUtil.light();
+    this.getUIContext()?.animateTo({ duration: 200, curve: Curve.EaseInOut }, () => {
+      this.isCollapsed = !this.isCollapsed;
+    });
+  }
+
+  private toggleContentExpanded(): void {
+    this.getUIContext()?.animateTo({ duration: 200, curve: Curve.EaseInOut }, () => {
+      this.isContentExpanded = !this.isContentExpanded;
+    });
+  }
+
+  private buildMoreMenuItems(): MenuElement[] {
+    const items: MenuElement[] = [
+      {
+        value: getResourceString($r('app.string.comment_action_reply')),
+        action: () => {
+          if (this.onReplyClick) {
+            this.onReplyClick(this.post);
+          }
+        }
+      },
+      {
+        value: getResourceString($r('app.string.comment_action_copy')),
+        action: () => {
+          this.copyPostText();
+        }
+      }
+    ];
+    if (this.post.author.uid > 0 && this.onFilterAuthorClick) {
+      items.push({
+        value: getResourceString(
+          this.isFilteredAuthor
+            ? $r('app.string.comment_action_show_all_authors')
+            : $r('app.string.comment_action_only_this_author')
+        ),
+        action: () => {
+          if (this.onFilterAuthorClick) {
+            this.onFilterAuthorClick(this.post.author.uid, this.displayAuthorName);
+          }
+        }
+      });
+    }
+    items.push({
+      value: getResourceString(
+        this.isCollapsed
+          ? $r('app.string.comment_action_expand')
+          : $r('app.string.comment_action_collapse')
+      ),
+      action: () => {
+        this.toggleCollapsed();
+      }
+    });
+    if (this.onCopyLinkClick) {
+      items.push({
+        value: getResourceString($r('app.string.comment_action_copy_link')),
+        action: () => {
+          if (this.onCopyLinkClick) {
+            this.onCopyLinkClick(this.post);
+          }
+        }
+      });
+    }
+    return items;
   }
 
   @Builder
@@ -367,38 +518,30 @@ struct PostItem {
   }
 
   /**
-   * #252 "查看全部 N 条回复"按钮 Builder
-   * 预览区域底部按钮和降级路径共用，避免代码重复
-   * @param marginTop 顶部间距（预览路径 top 2，降级路径 top 10）
+   * #252 "查看全部 N 条回复 ›" 按钮 Builder
    */
   @Builder
-  ViewAllSubPostsBuilder(marginTop: number) {
-    Text($r('app.string.view_all_sub_posts', this.post.replyNum))
-      .fontSize(13)
-      .fontColor(this.themeState.primary)
-      .margin({ top: marginTop })
-      .padding({ left: 12, right: 12 })
-      .hitTestBehavior(HitTestMode.Block)
-      .onClick(() => {
-        if (this.onCommentClick) {
-          this.onCommentClick();
-        }
-      })
-  }
-
-  /**
-   * #252 获取楼中楼预览列表（截取前 SUB_POST_PREVIEW_MAX 条）
-   * 避免服务端返回过多导致预览区域撑爆楼层卡片
-   */
-  private getSubPostPreviewList(): SubPostInfo[] {
-    const posts: SubPostInfo[] = this.post.subPostList.slice();
-    posts.sort((first: SubPostInfo, second: SubPostInfo): number => {
-      if (first.createTime !== second.createTime) {
-        return first.createTime - second.createTime;
+  ViewAllSubPostsBuilder(marginTop: number, withPillStyle: boolean) {
+    Row({ space: 2 }) {
+      Text($r('app.string.view_all_sub_posts', this.post.replyNum))
+        .fontSize(13)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.themeState.accentText)
+      SymbolGlyph($r('sys.symbol.chevron_right'))
+        .fontSize(12)
+        .fontColor([this.themeState.accentText])
+    }
+    .alignItems(VerticalAlign.Center)
+    .margin({ top: marginTop })
+    .padding(withPillStyle ? { left: 10, right: 10, top: 6, bottom: 6 } : { top: 4, bottom: 2 })
+    .backgroundColor(withPillStyle ? $r('app.color.comment_surface') : Color.Transparent)
+    .borderRadius(withPillStyle ? RADIUS_PILL : 0)
+    .hitTestBehavior(HitTestMode.Block)
+    .onClick(() => {
+      if (this.onCommentClick) {
+        this.onCommentClick();
       }
-      return first.spid - second.spid;
-    });
-    return posts.slice(0, SUB_POST_PREVIEW_MAX);
+    })
   }
 
   build() {
@@ -406,120 +549,164 @@ struct PostItem {
       // #72 沉浸模式隐藏头像区（对齐 Android ThreadPage immersiveMode 逻辑）
       if (!this.immersiveMode) {
         Row() {
-          // #79 接入图片加载策略：shouldLoad=false 时返回空串，Image 组件显示 alt 占位图
-          Image(getAvatarImageUrl(this.post.author.avatar, this.imageLoadType, this.isWifi))
-            .width(36)
-            .height(36)
-            .borderRadius(18)
-            .objectFit(ImageFit.Cover)
-            .backgroundColor($r('app.color.input_background'))
-            .alt($r('app.media.startIcon'))
-            .border(this.isAuthor ? { width: 2, color: this.themeState.primary } : { width: 0 })
-            // A5 图片优化：头像场景
-            // P1 性能优化：syncLoad(false) 异步解码，避免 loadMore 30 个新 PostItem
-            // 同时同步解码头像阻塞主线程 1 秒导致滑动卡顿。alt 占位图兜底避免闪烁
-            .syncLoad(false)
-            .interpolation(ImageInterpolation.Low)
-            .onError(() => { /* 头像加载失败静默处理 */ })
-            // #92 HitTestMode.Transparent：让触控穿透到父 List，避免 fling 期间碰到图片导致触控丢失
-            .hitTestBehavior(HitTestMode.Transparent)
+          // 左侧：头像 + 昵称/身份徽章/时间（整块点击跳作者主页）
+          Row() {
+            Image(getAvatarImageUrl(this.post.author.avatar, this.imageLoadType, this.isWifi))
+              .width(36)
+              .height(36)
+              .borderRadius(18)
+              .objectFit(ImageFit.Cover)
+              .backgroundColor($r('app.color.input_background'))
+              .alt($r('app.media.startIcon'))
+              .border(this.isAuthor ? { width: 1.5, color: this.themeState.accentText } : { width: 0 })
+              .syncLoad(false)
+              .interpolation(ImageInterpolation.Low)
+              .onError(() => { /* 头像加载失败静默处理 */ })
+              .hitTestBehavior(HitTestMode.Transparent)
 
-          Column() {
-            Row() {
-              Text(this.post.author.name)
-                .fontSize(14)
-                .fontColor($r('app.color.text_primary'))
-                .fontWeight(600)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-              if (this.isAuthor) {
-                Text($r('app.string.author_label'))
-                  .fontSize(10)
-                  .fontColor(this.themeState.primary)
-                  .padding({ left: 6, right: 6, top: 1, bottom: 1 })
-                  .backgroundColor(this.themeState.primary_light)
-                  .borderRadius(6)
-                  .margin({ left: 6 })
+            Column() {
+              Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+                Text(this.displayAuthorName)
+                  .fontSize(14)
+                  .fontColor($r('app.color.text_primary'))
+                  .fontWeight(600)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .margin({ right: 6, top: 1, bottom: 1 })
+
+                AuthorBadgesRow({
+                  isAuthor: this.isAuthor,
+                  isBawu: this.post.author.isBawu,
+                  level: this.post.author.level,
+                  isHot: this.isHot,
+                  themeState: this.themeState
+                })
               }
+
+              Text(formatRelativeTime(this.post.createTime))
+                .fontSize(12)
+                .fontColor($r('app.color.text_caption'))
+                .margin({ top: 2 })
+            }
+            .alignItems(HorizontalAlign.Start)
+            .margin({ left: 10 })
+            .layoutWeight(1)
+          }
+          .layoutWeight(1)
+          .alignItems(VerticalAlign.Center)
+          .hitTestBehavior(HitTestMode.Transparent)
+          .onClick(() => {
+            if (this.onAuthorClick) {
+              this.onAuthorClick();
+            }
+          })
+
+          // 右侧：1-based 楼层号胶囊 + 原生更多菜单入口
+          Row({ space: 4 }) {
+            if (this.normalizedFloor > 0) {
+              Text($r('app.string.floor_label', this.normalizedFloor))
+                .fontSize(11)
+                .minFontSize(9)
+                .maxFontSize(11)
+                .maxLines(1)
+                .flexShrink(0)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.text_caption'))
+                .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                .backgroundColor($r('app.color.comment_surface'))
+                .borderRadius(RADIUS_PILL)
             }
 
-            Text(getResourceString($r('app.string.floor_time_label', this.post.floor + 1, formatRelativeTime(this.post.createTime))))
-              .fontSize(12)
-              .fontColor($r('app.color.text_caption'))
-              .margin({ top: 2 })
+            Row() {
+              Image($r('app.media.ic_more'))
+                .width(16)
+                .height(16)
+                .fillColor($r('app.color.text_caption'))
+                .syncLoad(true)
+                .interpolation(ImageInterpolation.Low)
+                .hitTestBehavior(HitTestMode.Transparent)
+            }
+            .width(30)
+            .height(30)
+            .borderRadius(15)
+            .justifyContent(FlexAlign.Center)
+            .alignItems(VerticalAlign.Center)
+            .hitTestBehavior(HitTestMode.Block)
+            .bindMenu(this.buildMoreMenuItems(), { placement: Placement.BottomRight })
           }
-          .alignItems(HorizontalAlign.Start)
-          .margin({ left: 10 })
-          .layoutWeight(1)
+          .alignItems(VerticalAlign.Center)
         }
         .width('100%')
-      .alignItems(VerticalAlign.Center)
-      // #92 HitTestMode.Transparent：让触控穿透到父 List，避免 fling 期间碰到用户行导致触控丢失
-      .hitTestBehavior(HitTestMode.Transparent)
-      .onClick(() => {
-        if (this.onAuthorClick) {
-          this.onAuthorClick();
-        }
-      })
+        .alignItems(VerticalAlign.Center)
       } else {
-        // 沉浸模式下仅显示楼层时间（简化版，对齐 Android 隐藏头像但保留楼层信息）
-        Text(getResourceString($r('app.string.floor_time_label', this.post.floor + 1, formatRelativeTime(this.post.createTime))))
+        // 沉浸模式下显示修正后的 1-based 楼层号与时间
+        Text(this.normalizedFloor > 0
+          ? getResourceString($r('app.string.floor_time_label', this.normalizedFloor, formatRelativeTime(this.post.createTime)))
+          : formatRelativeTime(this.post.createTime))
           .fontSize(12)
           .fontColor($r('app.color.text_caption'))
           .margin({ bottom: 6 })
       }
 
-      // #71 富文本渲染：优先用 fragments（Text+Span+ImageSpan），为空时 fallback 到纯 content
-      if (this.post.fragments.length > 0) {
-        Text() {
-          ForEach(this.post.fragments, (frag: ContentFragment, idx: number) => {
-            if (frag.type === ContentFragmentType.LINK) {
-              // 链接：主色高亮 + 点击显示链接URL（跳转功能后续实现）
-              Span(frag.text)
-                .fontColor(this.themeState.primary)
-                .onClick(() => {
-                  this.showToast(frag.link);
-                })
-            } else if (frag.type === ContentFragmentType.AT) {
-              // @用户：主色高亮 + 点击跳转被@用户主页
-              Span(frag.text)
-                .fontColor(this.themeState.primary)
-                .onClick(() => {
-                  if (this.onAtClick && frag.uid > 0) {
-                    this.onAtClick(frag.uid, frag.text);
-                  }
-                })
-            } else if (frag.type === ContentFragmentType.EMOJI) {
-              // 表情：ImageSpan 内联显示（URL 对齐 TiebaLite EmoticonManager.kt:300）
-              // 协议用 https：贴吧 CDN 支持，避免 http 明文传输风险
-              ImageSpan('https://static.tieba.baidu.com/tb/editor/images/client/' + frag.text + '.png')
-                .width(20)
-                .height(20)
-                .verticalAlign(ImageSpanAlignment.CENTER)
-            } else if (frag.type === ContentFragmentType.VIDEO) {
-              // #151 视频碎片不内联渲染（VideoPlayer 是块级组件，无法内联到 Text）
-              // 独立块在下方 videoFragments 区渲染，这里用空 Span 占位避免 webUrl 当文本显示
-              Span('')
-            } else {
-              // 纯文本（TEXT类型）
-              Span(frag.text)
-            }
-          }, (frag: ContentFragment, idx: number) => `${idx}_${frag.type}_${frag.text}`)
+      if (this.isCollapsed) {
+        // 折叠态单行提示（单击恢复展开）
+        Row({ space: 6 }) {
+          Text($r('app.string.comment_collapsed_hint'))
+            .fontSize(12.5)
+            .fontColor($r('app.color.text_secondary'))
         }
-        .fontSize(15)
-        .fontColor($r('app.color.text_primary'))
-        .margin({ top: 10 })
         .width('100%')
-        .lineHeight(24)
+        .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+        .margin({ top: 8 })
+        .backgroundColor($r('app.color.comment_surface'))
+        .borderRadius(RADIUS_SM)
+        .hitTestBehavior(HitTestMode.Block)
+        .onClick(() => {
+          this.toggleCollapsed();
+        })
       } else {
-        // fallback：fragments 为空时用纯 content（兼容旧数据）
-        Text(this.post.content)
-          .fontSize(15)
-          .fontColor($r('app.color.text_primary'))
-          .margin({ top: 10 })
-          .width('100%')
-          .lineHeight(24)
-      }
+        // 共享富文本组件（统一处理表情 CDN、安全外链与 BiDi/刷屏净化）
+        Column() {
+          RichContentText({
+            fragments: this.post.fragments,
+            fallbackText: this.post.content,
+            themeState: this.themeState,
+            fontSize: 15,
+            lineHeight: 24,
+            textColor: $r('app.color.text_primary'),
+            emojiSize: 20,
+            maxLines: (this.isLongComment && !this.isContentExpanded) ? LONG_COMMENT_COLLAPSED_LINES : 0,
+            onAtClick: (uid: number, name: string) => {
+              if (this.onAtClick) {
+                this.onAtClick(uid, name);
+              }
+            },
+            onLinkClick: (link: string) => {
+              if (this.onLinkClick) {
+                this.onLinkClick(link);
+              }
+            }
+          })
+
+          // 长评论一键展开/收起（防止复制粘贴万字长文霸屏）
+          if (this.isLongComment) {
+            Text(this.isContentExpanded
+              ? $r('app.string.comment_collapse_full')
+              : $r('app.string.comment_expand_full'))
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.themeState.accentText)
+              .margin({ top: 6 })
+              .padding({ top: 2, bottom: 2 })
+              .hitTestBehavior(HitTestMode.Block)
+              .onClick(() => {
+                this.toggleContentExpanded();
+              })
+          }
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+        .margin({ top: 10 })
 
       if (this.post.mediaList.length > 0) {
         // 2 列 grid 布局（对齐原型 floor-images），单图全宽 4:3，多图 1:1
@@ -536,164 +723,175 @@ struct PostItem {
         .margin({ top: 10 })
       }
 
-      // #151 视频碎片渲染：VIDEO 类型用 VideoCoverPlaceholder 懒创建（性能优化）
-      // 列表中只渲染封面图+播放按钮，点击才创建 VideoPlayer，避免每个视频回复实例化 VideoController
-      // P1 #3：themeState 链式传入，VideoPlayer 不再自己 connectTheme
-      ForEach(this.post.fragments, (frag: ContentFragment, idx: number) => {
-        if (frag.type === ContentFragmentType.VIDEO && frag.videoUrl.length > 0) {
-          VideoCoverPlaceholder({
-            videoUrl: frag.videoUrl,
-            coverUrl: frag.coverUrl,
-            videoWidth: frag.videoWidth,
-            videoHeight: frag.videoHeight,
-            imageLoadType: this.imageLoadType,
-            isWifi: this.isWifi,
-            themeState: this.themeState
-          })
+        // #151 视频碎片渲染（走 @Computed 缓存列表，无视频时 0 开销跳过）
+        if (this.videoFragments.length > 0) {
+          ForEach(this.videoFragments, (frag: ContentFragment, idx: number) => {
+            VideoCoverPlaceholder({
+              videoUrl: frag.videoUrl,
+              coverUrl: frag.coverUrl,
+              videoWidth: frag.videoWidth,
+              videoHeight: frag.videoHeight,
+              imageLoadType: this.imageLoadType,
+              isWifi: this.isWifi,
+              themeState: this.themeState
+            })
+              .margin({ top: 10 })
+          }, (frag: ContentFragment, idx: number) => `video_${idx}_${frag.videoUrl}`)
         }
-      }, (frag: ContentFragment, idx: number) => `video_${idx}_${frag.videoUrl}`)
 
-      // #252 楼中楼预览：replyNum>0 且 subPostList 非空时渲染预览区域（子回复列表 + 底部"查看全部"按钮）
-      // 对齐安卓版 ThreadPage.kt:2210-2268；subPostList 为空时降级为原按钮（兜底）
-      // 预览最多渲染 SUB_POST_PREVIEW_MAX 条，避免服务端返回过多撑爆卡片
-      if (this.post.replyNum > 0) {
-        if (this.commentPreviewEnabled && this.getSubPostPreviewList().length > 0) {
-          Column() {
-            ForEach(this.getSubPostPreviewList(), (subPost: SubPostInfo, index: number) => {
-              Text() {
-                // 作者名兜底：name 空 → nickname 空 → '匿名'
-                Span(subPost.author.name.length > 0
-                  ? subPost.author.name
-                  : (subPost.author.nickname.length > 0 ? subPost.author.nickname : SUB_POST_ANONYMOUS_NAME))
-                  .fontColor(this.themeState.primary)
-                // content 为空时不渲染冒号 Span，避免单独冒号
-                if (subPost.content.length > 0) {
-                  Span('：' + subPost.content)
-                    .fontColor($r('app.color.text_caption'))
+        // #252 楼中楼预览区：语义底色 + 0.5vp 发丝描边 + 左侧导引线 + 富文本高对比度色阶
+        if (this.post.replyNum > 0) {
+          if (this.commentPreviewEnabled && this.subPostPreviewList.length > 0) {
+            Column() {
+              Column({ space: 6 }) {
+                ForEach(this.subPostPreviewList, (subPost: SubPostInfo, index: number) => {
+                  SubPostPreviewLine({
+                    subPost: subPost,
+                    themeState: this.themeState,
+                    isThreadAuthor: subPost.author.uid > 0 && subPost.author.uid === this.threadAuthorUid,
+                    maxLines: 3,
+                    onLineClick: () => {
+                      if (this.onCommentClick) {
+                        this.onCommentClick();
+                      }
+                    }
+                  })
+                }, (subPost: SubPostInfo, index: number) => `subpost_${index}_${subPost.spid}`)
+
+                if (this.post.replyNum > this.subPostPreviewList.length) {
+                  this.ViewAllSubPostsBuilder(2, false)
                 }
               }
-              .fontSize(13)
-              .maxLines(4)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
               .width('100%')
-              .padding({ left: 12, right: 12 })
-              .hitTestBehavior(HitTestMode.Transparent)
-              .onClick(() => {
-                if (this.onCommentClick) {
-                  this.onCommentClick();
-                }
+              .alignItems(HorizontalAlign.Start)
+              .padding({ left: 10 })
+              .border({
+                width: { left: 2.5 },
+                color: $r('app.color.comment_accent_bar')
               })
-            }, (subPost: SubPostInfo, index: number) => `subpost_${index}_${subPost.spid}`)
+            }
+            .width('100%')
+            .borderRadius(RADIUS_SM)
+            .backgroundColor($r('app.color.comment_surface'))
+            .border({ width: BORDER_HAIRLINE, color: $r('app.color.comment_surface_border') })
+            .padding({ left: 10, right: 12, top: 10, bottom: 10 })
+            .margin({ top: 10 })
+          } else {
+            this.ViewAllSubPostsBuilder(10, true)
+          }
+        }
 
-            // 底部"查看全部 N 条回复"按钮：仅当 replyNum > 预览数时显示（还有更多回复）
-            if (this.post.replyNum > this.getSubPostPreviewList().length) {
-              this.ViewAllSubPostsBuilder(2)
+        // 底部交互操作栏：原生 SymbolGlyph + 弹跳动效 + 快捷回复此楼
+        Row() {
+          Row({ space: 4 }) {
+            SymbolGlyph(this.post.isAgreed ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
+              .fontSize(16)
+              .fontColor([this.post.isAgreed ? this.themeState.accentText : $r('app.color.text_caption')])
+              .symbolEffect(new BounceSymbolEffect(EffectScope.WHOLE, EffectDirection.UP), this.agreeTrigger)
+              .hitTestBehavior(HitTestMode.Transparent)
+            if (this.post.agreeNum > 0) {
+              Text(formatCount(this.post.agreeNum))
+                .fontSize(12)
+                .fontWeight(this.post.isAgreed ? FontWeight.Medium : FontWeight.Normal)
+                .fontColor(this.post.isAgreed ? this.themeState.accentText : $r('app.color.text_caption'))
+                .hitTestBehavior(HitTestMode.Transparent)
             }
           }
-          .width('100%')
-          .borderRadius(6)
-          .backgroundColor($r('app.color.input_background'))
-          .padding({ top: 12, bottom: 12 })
-          .margin({ top: 10 })
-        } else {
-          // 降级：subPostList 为空时保留原"查看全部 N 条回复"按钮
-          this.ViewAllSubPostsBuilder(10)
-        }
-      }
+          .padding({ left: 0, right: 10, top: 8, bottom: 4 })
+          .alignItems(VerticalAlign.Center)
+          .hitTestBehavior(HitTestMode.Block)
+          .onClick(() => {
+            if (!this.post.isAgreed) {
+              this.agreeTrigger++;
+            }
+            if (this.onAgreeClick) {
+              this.onAgreeClick(this.post);
+            }
+          })
 
-      Row() {
-        Row() {
-          Image($r('app.media.ic_like'))
-            .width(14)
-            .height(14)
-            .fillColor(this.post.isAgreed ? this.themeState.primary : $r('app.color.text_caption'))
-            // A5 图片优化：本地 SVG 图标
-            .syncLoad(true)
-            .interpolation(ImageInterpolation.Low)
-            // #92 HitTestMode.Transparent：让触控穿透到父 Row，确保整个按钮区域都能响应点击
-            .hitTestBehavior(HitTestMode.Transparent)
-          if (this.post.agreeNum > 0) {
-            Text(this.post.agreeNum.toString())
+          Row({ space: 4 }) {
+            SymbolGlyph(this.post.isDisagreed ? $r('sys.symbol.hand_thumbsdown_fill') : $r('sys.symbol.hand_thumbsdown'))
+              .fontSize(16)
+              .fontColor([this.post.isDisagreed ? $r('app.color.error') : $r('app.color.text_caption')])
+              .symbolEffect(new BounceSymbolEffect(EffectScope.WHOLE, EffectDirection.UP), this.disagreeTrigger)
+              .hitTestBehavior(HitTestMode.Transparent)
+            if (this.post.disagreeNum > 0) {
+              Text(formatCount(this.post.disagreeNum))
+                .fontSize(12)
+                .fontWeight(this.post.isDisagreed ? FontWeight.Medium : FontWeight.Normal)
+                .fontColor(this.post.isDisagreed ? $r('app.color.error') : $r('app.color.text_caption'))
+                .hitTestBehavior(HitTestMode.Transparent)
+            }
+          }
+          .padding({ left: 4, right: 10, top: 8, bottom: 4 })
+          .margin({ left: 12 })
+          .alignItems(VerticalAlign.Center)
+          .hitTestBehavior(HitTestMode.Block)
+          .onClick(() => {
+            if (!this.post.isDisagreed) {
+              this.disagreeTrigger++;
+            }
+            if (this.onDisagreeClick) {
+              this.onDisagreeClick(this.post);
+            }
+          })
+
+          Row({ space: 4 }) {
+            SymbolGlyph($r('sys.symbol.ellipsis_message'))
+              .fontSize(16)
+              .fontColor([$r('app.color.text_caption')])
+              .hitTestBehavior(HitTestMode.Transparent)
+            if (this.post.replyNum > 0) {
+              Text(formatCount(this.post.replyNum))
+                .fontSize(12)
+                .fontColor($r('app.color.text_caption'))
+                .hitTestBehavior(HitTestMode.Transparent)
+            }
+          }
+          .padding({ left: 4, right: 10, top: 8, bottom: 4 })
+          .margin({ left: 12 })
+          .alignItems(VerticalAlign.Center)
+          .hitTestBehavior(HitTestMode.Block)
+          .onClick(() => {
+            if (this.onCommentClick) {
+              this.onCommentClick();
+            }
+          })
+
+          Blank()
+
+          // 一键快捷回复此楼（无需先跳楼中楼页面）
+          Row({ space: 3 }) {
+            Image($r('app.media.ic_chat_bubble'))
+              .width(13)
+              .height(13)
+              .fillColor($r('app.color.text_secondary'))
+              .syncLoad(true)
+              .interpolation(ImageInterpolation.Low)
+              .hitTestBehavior(HitTestMode.Transparent)
+            Text($r('app.string.reply_button_label'))
               .fontSize(12)
-              .fontColor(this.post.isAgreed ? this.themeState.primary : $r('app.color.text_caption'))
-              .margin({ left: 3 })
-              // Transparent：让 Text 触控穿透到父 Row，确保点击数字也能触发点赞
+              .maxLines(1)
+              .flexShrink(0)
+              .fontColor($r('app.color.text_secondary'))
               .hitTestBehavior(HitTestMode.Transparent)
           }
+          .padding({ left: 8, right: 2, top: 8, bottom: 4 })
+          .alignItems(VerticalAlign.Center)
+          .hitTestBehavior(HitTestMode.Block)
+          .onClick(() => {
+            if (this.onReplyClick) {
+              this.onReplyClick(this.post);
+            }
+          })
         }
-        .padding({ left: 0, right: 8, top: 8, bottom: 8 })
+        .width('100%')
+        .margin({ top: 4 })
         .alignItems(VerticalAlign.Center)
-        // #92 点赞按钮需响应 onClick：用 Block 阻断事件向父 List 穿透，避免点击被 List 滚动手势消费
-        .hitTestBehavior(HitTestMode.Block)
-        .onClick(() => {
-          if (this.onAgreeClick) {
-            this.onAgreeClick(this.post);
-          }
-        })
-
-        Row() {
-          Image($r('app.media.ic_dislike'))
-            .width(14)
-            .height(14)
-            .fillColor(this.post.isDisagreed ? $r('app.color.error') : $r('app.color.text_caption'))
-            // A5 图片优化：本地 SVG 图标
-            .syncLoad(true)
-            .interpolation(ImageInterpolation.Low)
-            // #92 HitTestMode.Transparent：让触控穿透到父 Row
-            .hitTestBehavior(HitTestMode.Transparent)
-          if (this.post.disagreeNum > 0) {
-            Text(this.post.disagreeNum.toString())
-              .fontSize(12)
-              .fontColor(this.post.isDisagreed ? $r('app.color.error') : $r('app.color.text_caption'))
-              .margin({ left: 3 })
-              .hitTestBehavior(HitTestMode.Transparent)
-          }
-        }
-        .padding({ left: 0, right: 8, top: 8, bottom: 8 })
-        .alignItems(VerticalAlign.Center)
-        // #92 踩按钮需响应 onClick：用 Block 阻断事件向父 List 穿透（同点赞按钮）
-        .hitTestBehavior(HitTestMode.Block)
-        .margin({ left: 20 })
-        .onClick(() => {
-          if (this.onDisagreeClick) {
-            this.onDisagreeClick(this.post);
-          }
-        })
-
-        Row() {
-          Image($r('app.media.ic_message'))
-            .width(14)
-            .height(14)
-            .fillColor($r('app.color.text_caption'))
-            // A5 图片优化：本地 SVG 图标
-            .syncLoad(true)
-            .interpolation(ImageInterpolation.Low)
-            // #92 HitTestMode.Transparent：让触控穿透到父 Row
-            .hitTestBehavior(HitTestMode.Transparent)
-          Text(this.post.replyNum.toString())
-            .fontSize(12)
-            .fontColor($r('app.color.text_caption'))
-            .margin({ left: 3 })
-            .hitTestBehavior(HitTestMode.Transparent)
-        }
-        .padding({ left: 0, right: 8, top: 8, bottom: 8 })
-        .alignItems(VerticalAlign.Center)
-        // #92 评论按钮需响应 onClick：用 Block 阻断事件向父 List 穿透（同点赞按钮）
-        .hitTestBehavior(HitTestMode.Block)
-        .margin({ left: 20 })
-        .onClick(() => {
-          if (this.onCommentClick) {
-            this.onCommentClick();
-          }
-        })
       }
-      .width('100%')
-      .margin({ top: 2 })
-      .justifyContent(FlexAlign.Start)
-      .alignItems(VerticalAlign.Center)
     }
     .width('100%')
-    .padding({ left: 16, right: 16, top: 14, bottom: 14 })
+    .padding({ left: 16, right: 16, top: 14, bottom: 12 })
     .backgroundColor($r('app.color.card_background'))
     .borderRadius(RADIUS_CARD)
     .border({ width: BORDER_HAIRLINE, color: $r('app.color.divider') })
@@ -738,8 +936,10 @@ export struct ThreadPage {
   @Local threadTitle: string = '';
   @Local threadReplyNum: number = 0;
   @Local threadAuthorUid: number = 0;
+  @Local threadAuthor: UserInfo = new UserInfo();
   @Local threadAgreeNum: number = 0;
   @Local threadIsAgreed: boolean = false;
+  @Local threadAgreeTrigger: number = 0;
   @Local isFavorited: boolean = false;
   @Local isProcessingFavorite: boolean = false;
   @Local isProcessingAgree: boolean = false;
@@ -751,6 +951,13 @@ export struct ThreadPage {
   // #70 只看楼主 + 回复排序（持久化 sort 偏好到 AppStorage）
   @Local onlyAuthorMode: boolean = false;
   @Local sortOrder: number = 0;
+  // 贴内「只看 TA」作者筛选（本地即时筛选已加载楼层，0=不筛选）
+  @Local filterAuthorUid: number = 0;
+  @Local filterAuthorName: string = '';
+  // 深楼浏览回顶浮标显隐（首可见索引 >= 3 时柔和显现）
+  @Local showBackToTop: boolean = false;
+  // 楼主楼层预提取的视频碎片（避免每次 build 遍历全部 fragments）
+  @Local firstPostVideoFragments: ContentFragment[] = [];
   // #72 加载上一页 + 跳转楼层 + 沉浸模式
   @Local hasPrev: boolean = false;        // 是否有上一页（控制"加载上一页"按钮显示）
   @Local isLoadingPrevious: boolean = false;
@@ -787,8 +994,13 @@ export struct ThreadPage {
   }
 
   async aboutToAppear() {
-    // #203 注入 DataSource 引用，供 BaseViewModel 内存压力时自动 clearCache
+    // #203 注入 DataSource 与数据落地监听，保障内存压力自动重载后 dataSource 闭环回填
     this.viewModel.setDataSource(this.dataSource);
+    this.viewModel.setDataReadyListener((_isRefresh: boolean) => {
+      if (!this.isDestroyed) {
+        this.syncState();
+      }
+    });
     // #163 路由迁移：router.getParams() → NavPathStack.getParamByName()
     // NavPathStack.getParamByName 返回所有同名页面参数数组，取最后一个（栈顶=当前页面）
     // SDK 返回 Array<unknown>，ArkTS 不支持 unknown，用 as Object[] 断言
@@ -891,16 +1103,29 @@ export struct ThreadPage {
     }
   }
 
-  private syncState(): void {
-    const paginationData = this.viewModel.paginationData;
-    const loadingState = this.viewModel.loadingState;
-
-    if (this.viewModel.lastOpWasRefresh) {
-      this.dataSource.setData(paginationData.dataList);
+  private applyDisplayedPosts(isRefresh: boolean): void {
+    const allPosts: PostInfo[] = this.viewModel.paginationData.dataList;
+    if (this.filterAuthorUid > 0) {
+      const filtered: PostInfo[] = [];
+      for (let i: number = 0; i < allPosts.length; i++) {
+        if (allPosts[i].author.uid === this.filterAuthorUid) {
+          filtered.push(allPosts[i]);
+        }
+      }
+      this.dataSource.setData(filtered);
+    } else if (isRefresh) {
+      this.dataSource.setData(allPosts);
     } else {
       this.dataSource.appendData(this.viewModel.lastAddedList);
     }
     this.postCount = this.dataSource.totalCount();
+  }
+
+  private syncState(): void {
+    const paginationData = this.viewModel.paginationData;
+    const loadingState = this.viewModel.loadingState;
+
+    this.applyDisplayedPosts(this.viewModel.lastOpWasRefresh);
     this.hasMore = paginationData.hasMore;
     this.isLoading = loadingState.isLoading;
     this.isRefreshing = loadingState.isRefreshing;
@@ -908,6 +1133,7 @@ export struct ThreadPage {
     this.threadTitle = this.viewModel.threadTitle;
     this.threadReplyNum = this.viewModel.threadReplyNum;
     this.threadAuthorUid = this.viewModel.threadAuthorUid;
+    this.threadAuthor = this.viewModel.threadAuthor;
     if (this.viewModel.lastOpWasRefresh) {
       this.threadAgreeNum = this.viewModel.threadAgreeNum;
       this.threadIsAgreed = this.viewModel.threadIsAgreed;
@@ -921,11 +1147,10 @@ export struct ThreadPage {
     this.isLoadingPrevious = this.viewModel.isLoadingPrevious;
     this.totalPage = this.viewModel.totalPage;
     this.currentPageMax = this.viewModel.currentPageMax;
-    // 同步楼主楼层的 fragments + mediaList（信息栏合并显示标题 + 正文 + 图片）
-    // #93 去掉 lastOpWasRefresh 条件：loadMore 时 viewModel.firstPostFragments 保留旧值，
-    // 同步到 @State 也是同样的值，不会有副作用；避免 refresh 失败后 @State 不同步
+    // 同步楼主楼层的 fragments + mediaList + 预提取视频碎片
     this.firstPostFragments = this.viewModel.firstPostFragments;
     this.firstPostMediaList = this.viewModel.firstPostMediaList;
+    this.firstPostVideoFragments = extractVideoFragments(this.firstPostFragments);
   }
 
   onReachEnd(): void {
@@ -1029,17 +1254,76 @@ export struct ThreadPage {
     }
   }
 
-  /** #73 评论按钮点击：跳转到楼中楼列表页（SubPostsPage） */
+  /** #73 评论按钮点击：跳转到楼中楼列表页（SubPostsPage），携带楼主 uid 与原楼层上下文 */
   navigateToSubPosts(post: PostInfo): void {
     if (post.pid <= 0) {
       this.showToast(getResourceString($r('app.string.subposts_invalid_params')));
       return;
     }
-    // #93 修复 tid=0 bug：post.tid 从 protobuf threadTid 解析，但日志显示为 0
-    // 直接用 this.tid（从路由参数获取，必定有效）
-    // #163 路由迁移：router.pushUrl → RouterUtil.push
     RouterUtil.push(RouterUtil.ROUTE_SUB_POSTS_PAGE,
-      new SubPostsNavParams(this.tid, post.pid, post.floor));
+      new SubPostsNavParams(
+        this.tid,
+        post.pid,
+        normalizeFloorNumber(post.floor),
+        this.threadAuthorUid,
+        post
+      ));
+  }
+
+  /** 安全点击评论区超链接：贴吧站内帖直达，外链弹窗域名确认 */
+  private handleLinkClick(link: string): void {
+    handleSafeLinkClick(link, this.getUIContext(), (targetTid: number, seeLz: boolean) => {
+      RouterUtil.push(RouterUtil.ROUTE_THREAD_PAGE, new ThreadNavParams(targetTid, seeLz));
+    });
+  }
+
+  /** 复制当前帖子分享链接 */
+  private handleCopyPostLink(_post: PostInfo): void {
+    if (this.tid <= 0) {
+      return;
+    }
+    const url: string = buildThreadShareUrl(this.tid, this.onlyAuthorMode);
+    copyTextToClipboard(url).then((ok: boolean) => {
+      if (!this.isDestroyed) {
+        this.showToast(getResourceString(ok ? $r('app.string.copied_to_clipboard') : $r('app.string.copy_failed')));
+      }
+    });
+  }
+
+  /** "只看 TA" 切换：本地即时过滤当前已加载楼层 */
+  private toggleFilterAuthor(uid: number, name: string): void {
+    if (uid <= 0) {
+      return;
+    }
+    VibratorUtil.light();
+    if (this.filterAuthorUid === uid) {
+      this.clearAuthorFilter();
+      return;
+    }
+    this.filterAuthorUid = uid;
+    this.filterAuthorName = name;
+    this.applyDisplayedPosts(true);
+    this.scrollToTopSoon();
+  }
+
+  /** 清除"只看 TA"筛选并恢复全部楼层 */
+  private clearAuthorFilter(): void {
+    if (this.filterAuthorUid === 0) {
+      return;
+    }
+    this.filterAuthorUid = 0;
+    this.filterAuthorName = '';
+    this.applyDisplayedPosts(true);
+  }
+
+  /** 悬浮底栏评论按钮：在「评论区开头」与「帖子顶部」间智能切换 */
+  private jumpToCommentsOrTop(): void {
+    VibratorUtil.light();
+    if (this.showBackToTop) {
+      this.scroller.scrollToIndex(0, true);
+    } else {
+      this.scroller.scrollToIndex(1, true);
+    }
   }
 
   /**
@@ -1166,26 +1450,26 @@ export struct ThreadPage {
     VibratorUtil.heavy();
     const prevIsAgreed: boolean = this.threadIsAgreed;
     const prevAgreeNum: number = this.threadAgreeNum;
+    // 真正乐观更新：先立即更新 UI 与弹跳动效，再异步请求接口，失败回滚
+    if (prevIsAgreed) {
+      this.threadIsAgreed = false;
+      this.threadAgreeNum = Math.max(0, this.threadAgreeNum - 1);
+    } else {
+      this.threadIsAgreed = true;
+      this.threadAgreeNum += 1;
+      this.threadAgreeTrigger++;
+    }
     try {
-      if (this.threadIsAgreed) {
+      if (prevIsAgreed) {
         await TiebaAPI.unagree(this.tid, 0, false, this.forumId);
       } else {
         await TiebaAPI.agree(this.tid, 0, false, this.forumId);
       }
-      // 页面可能在 await 期间销毁，检查标志位避免修改已销毁组件的 @State
       if (this.isDestroyed) {
         return;
       }
-      if (this.threadIsAgreed) {
-        this.threadIsAgreed = false;
-        this.threadAgreeNum = Math.max(0, this.threadAgreeNum - 1);
-      } else {
-        this.threadIsAgreed = true;
-        this.threadAgreeNum += 1;
-      }
     } catch (err) {
       Logger.error(TAG, '[ThreadPage] handleThreadAgree failed: ' + (err as Error).message);
-      // 页面可能在 await 期间销毁，检查标志位避免修改已销毁组件的 @State
       if (this.isDestroyed) {
         return;
       }
@@ -1385,9 +1669,13 @@ export struct ThreadPage {
         return;
       }
       if (success) {
-        // 前置插入新数据到 dataSource 头部
-        this.dataSource.prependData(this.viewModel.lastPrevList);
-        this.postCount = this.dataSource.totalCount();
+        if (this.filterAuthorUid > 0) {
+          this.applyDisplayedPosts(true);
+        } else {
+          // 前置插入新数据到 dataSource 头部
+          this.dataSource.prependData(this.viewModel.lastPrevList);
+          this.postCount = this.dataSource.totalCount();
+        }
         this.hasPrev = this.viewModel.hasPrev;
         this.isLoadingPrevious = this.viewModel.isLoadingPrevious;
         // 滚动到第一条新加载的回复（跳过 LoadPreviousBtn 本身，index=1）
@@ -1636,23 +1924,27 @@ export struct ThreadPage {
   @Builder
   FloatingTabBar() {
     Row({ space: 0 }) {
-      // 回复区（左）：写评论入口
-      Row({ space: 8 }) {
+      // 回复区（左）：写评论入口（自适应字号避免窄屏/大字号截断成"写..."）
+      Row({ space: 6 }) {
         Image($r('app.media.ic_message'))
-          .width(20)
-          .height(20)
+          .width(18)
+          .height(18)
           .fillColor($r('app.color.text_primary'))
           .syncLoad(true)
           .interpolation(ImageInterpolation.Low)
+          .flexShrink(0)
         Text($r('app.string.reply_hint'))
-          .fontSize(16)
+          .fontSize(14)
+          .minFontSize(11)
+          .maxFontSize(14)
           .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.text_primary'))
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
       }
-      .layoutWeight(2)
+      .layoutWeight(1.5)
       .height('100%')
+      .padding({ left: 8, right: 4 })
       .justifyContent(FlexAlign.Center)
       .alignItems(VerticalAlign.Center)
       .hitTestBehavior(HitTestMode.Block)
@@ -1660,19 +1952,18 @@ export struct ThreadPage {
         this.openReplyBox();
       })
 
-      // 细分隔线：视觉分隔回复区与工具区，1vp 宽 + 20vp 高 + 半透明 divider 色
-      // 两侧加 16vp margin 拉开回复区与工具区距离，避免图标紧贴分割线
+      // 细分隔线：视觉分隔回复区与工具区，精简左右留白释放按钮文字空间
       Divider()
         .vertical(true)
         .strokeWidth(1)
         .height(20)
         .color($r('app.color.divider'))
         .opacity(0.6)
-        .margin({ left: 16, right: 16 })
+        .margin({ left: 8, right: 8 })
 
       // 工具区（右）：评论数 + 点赞 + 收藏 + 分享
       Row({ space: 0 }) {
-        // 评论数（点击滚到底部，纵向布局：图标在上数字在下）
+        // 评论数（点击在主帖与评论区之间智能定位）
         Column() {
           Image($r('app.media.ic_message'))
             .width(16)
@@ -1682,6 +1973,8 @@ export struct ThreadPage {
             .interpolation(ImageInterpolation.Low)
           Text(formatCount(this.threadReplyNum))
             .fontSize(11)
+            .minFontSize(9)
+            .maxFontSize(11)
             .fontColor($r('app.color.text_secondary'))
             .fontWeight(FontWeight.Medium)
             .maxLines(1)
@@ -1694,20 +1987,22 @@ export struct ThreadPage {
         .alignItems(HorizontalAlign.Center)
         .hitTestBehavior(HitTestMode.Block)
         .onClick(() => {
-          this.scroller.scrollEdge(Edge.Bottom);
+          this.jumpToCommentsOrTop();
         })
 
-        // 点赞（主题帖 objType=3，乐观更新 + 失败回滚，纵向布局：图标在上数字在下）
+        // 点赞（主题帖 objType=3，乐观更新 + 失败回滚）
         Column() {
           Image($r('app.media.ic_like'))
             .width(16)
             .height(16)
-            .fillColor(this.threadIsAgreed ? this.themeState.primary : $r('app.color.text_secondary'))
+            .fillColor(this.threadIsAgreed ? this.themeState.accentText : $r('app.color.text_secondary'))
             .syncLoad(true)
             .interpolation(ImageInterpolation.Low)
           Text(formatCount(this.threadAgreeNum))
             .fontSize(11)
-            .fontColor(this.threadIsAgreed ? this.themeState.primary : $r('app.color.text_secondary'))
+            .minFontSize(9)
+            .maxFontSize(11)
+            .fontColor(this.threadIsAgreed ? this.themeState.accentText : $r('app.color.text_secondary'))
             .fontWeight(FontWeight.Medium)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -1724,17 +2019,20 @@ export struct ThreadPage {
           });
         })
 
-        // 收藏（纵向布局：图标在上，显示文字"收藏"在下）
+        // 收藏（纵向布局：图标在上，文字自适应字号不截断）
         Column() {
           Image($r('app.media.ic_star'))
             .width(16)
             .height(16)
-            .fillColor(this.isFavorited ? this.themeState.primary : $r('app.color.text_secondary'))
+            .fillColor(this.isFavorited ? this.themeState.accentText : $r('app.color.text_secondary'))
             .syncLoad(true)
             .interpolation(ImageInterpolation.Low)
           Text($r('app.string.menu_favorite'))
             .fontSize(11)
-            .fontColor(this.isFavorited ? this.themeState.primary : $r('app.color.text_secondary'))
+            .minFontSize(9)
+            .maxFontSize(11)
+            .maxLines(1)
+            .fontColor(this.isFavorited ? this.themeState.accentText : $r('app.color.text_secondary'))
             .margin({ top: 2 })
         }
         .layoutWeight(1)
@@ -1748,7 +2046,7 @@ export struct ThreadPage {
           });
         })
 
-        // 分享（纵向布局：图标在上，显示文字"分享"在下）
+        // 分享（纵向布局：图标在上，文字自适应字号不截断）
         Column() {
           Image($r('app.media.ic_share'))
             .width(16)
@@ -1758,6 +2056,9 @@ export struct ThreadPage {
             .interpolation(ImageInterpolation.Low)
           Text($r('app.string.menu_share'))
             .fontSize(11)
+            .minFontSize(9)
+            .maxFontSize(11)
+            .maxLines(1)
             .fontColor($r('app.color.text_secondary'))
             .margin({ top: 2 })
         }
@@ -1772,6 +2073,7 @@ export struct ThreadPage {
       }
       .layoutWeight(3)
       .height('100%')
+      .padding({ right: 6 })
       .justifyContent(FlexAlign.SpaceEvenly)
       .alignItems(VerticalAlign.Center)
     }
@@ -1793,7 +2095,8 @@ export struct ThreadPage {
     }
     // #API26 注销碰一碰分享监听，避免页面销毁后仍可触发跨端分享
     unregisterKnockShare();
-    // #203 清理 ViewModel 持有的 DataSource 引用，防止 ViewModel 被全局缓存时引用泄漏
+    // #203 清理 ViewModel 持有的 DataSource 与数据落地监听，防止内存泄漏
+    this.viewModel.setDataReadyListener(null);
     this.viewModel.setDataSource(null);
     // #84 关闭跳页对话框，避免页面销毁后 CustomDialog 持有已销毁组件引用导致内存泄漏
     if (this.jumpPageDialogController !== null) {
@@ -1812,234 +2115,557 @@ export struct ThreadPage {
   }
 
   /**
-   * 帖子列表（信息栏 + 上一页按钮 + 楼层 LazyForEach + 尾部加载中）（H10 抽取：悬浮底栏/普通两分支共用，见 build() 两处调用）
+   * 评论区快捷筛选与排序工具条（借鉴 Reddit / B站 / 小红书 / 贴吧：1 次点击即切排序与只看楼主）
+   */
+  @Builder
+  CommentHeaderBar() {
+    if (this.threadTitle.length > 0 && !this.isImmersiveMode) {
+      ListItem() {
+        Column({ space: 8 }) {
+          // 响应式自动换行：宽屏单行排布，窄屏/大字号/大评论数时右侧筛选组整组优雅换行，杜绝小字截断与竖拆
+          Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center }) {
+            Row({ space: 6 }) {
+              Row()
+                .width(3)
+                .height(14)
+                .borderRadius(2)
+                .backgroundColor(this.themeState.accentText)
+              Text(this.threadReplyNum > 0
+                ? getResourceString($r('app.string.comment_section_count', formatCount(this.threadReplyNum)))
+                : getResourceString($r('app.string.comment_section_title')))
+                .fontSize(14)
+                .fontWeight(600)
+                .fontColor($r('app.color.text_primary'))
+                .maxLines(1)
+            }
+            .alignItems(VerticalAlign.Center)
+            .margin({ top: 3, bottom: 3, right: 8 })
+
+            Row({ space: 6 }) {
+              // 一键「只看楼主」胶囊
+              Text($r('app.string.menu_see_lz'))
+                .fontSize(12)
+                .minFontSize(10)
+                .maxFontSize(12)
+                .maxLines(1)
+                .flexShrink(0)
+                .fontWeight(this.onlyAuthorMode ? FontWeight.Medium : FontWeight.Normal)
+                .fontColor(this.onlyAuthorMode ? this.themeState.accentText : $r('app.color.text_secondary'))
+                .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                .backgroundColor(this.onlyAuthorMode ? this.themeState.badgeBg : $r('app.color.card_background'))
+                .border({
+                  width: BORDER_HAIRLINE,
+                  color: this.onlyAuthorMode ? this.themeState.accentText : $r('app.color.divider')
+                })
+                .borderRadius(RADIUS_PILL)
+                .hitTestBehavior(HitTestMode.Block)
+                .onClick(() => {
+                  VibratorUtil.light();
+                  this.toggleOnlyAuthor();
+                })
+
+              // 正序 / 倒序 / 热门 分段排序胶囊
+              Row({ space: 2 }) {
+                this.SortSegmentChip($r('app.string.menu_sort_asc'), SORT_ASC)
+                this.SortSegmentChip($r('app.string.menu_sort_desc'), SORT_DESC)
+                this.SortSegmentChip($r('app.string.menu_sort_hot'), SORT_HOT)
+              }
+              .padding(2)
+              .backgroundColor($r('app.color.comment_surface'))
+              .border({ width: BORDER_HAIRLINE, color: $r('app.color.comment_surface_border') })
+              .borderRadius(RADIUS_PILL)
+            }
+            .alignItems(VerticalAlign.Center)
+            .margin({ top: 3, bottom: 3 })
+          }
+          .width('100%')
+
+          // "只看 TA" 激活提示条
+          if (this.filterAuthorUid > 0) {
+            Row() {
+              Text(getResourceString($r('app.string.comment_filtering_author', this.filterAuthorName)))
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.themeState.accentText)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1)
+
+              Text($r('app.string.comment_clear_filter'))
+                .fontSize(12)
+                .maxLines(1)
+                .flexShrink(0)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.text_secondary'))
+                .padding({ left: 10, right: 2, top: 2, bottom: 2 })
+                .hitTestBehavior(HitTestMode.Block)
+                .onClick(() => {
+                  VibratorUtil.light();
+                  this.clearAuthorFilter();
+                })
+            }
+            .width('100%')
+            .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+            .backgroundColor(this.themeState.badgeBg)
+            .borderRadius(RADIUS_SM)
+            .alignItems(VerticalAlign.Center)
+          }
+        }
+        .width('100%')
+        .padding({ left: 2, right: 2, top: 2, bottom: 2 })
+      }
+      .margin({ top: 2, bottom: 10 })
+    }
+  }
+
+  @Builder
+  SortSegmentChip(label: Resource, sortValue: number) {
+    Text(label)
+      .fontSize(11.5)
+      .minFontSize(10)
+      .maxFontSize(11.5)
+      .maxLines(1)
+      .flexShrink(0)
+      .fontWeight(this.sortOrder === sortValue ? FontWeight.Medium : FontWeight.Normal)
+      .fontColor(this.sortOrder === sortValue ? this.themeState.accentText : $r('app.color.text_secondary'))
+      .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+      .backgroundColor(this.sortOrder === sortValue ? $r('app.color.card_background') : Color.Transparent)
+      .borderRadius(RADIUS_PILL)
+      .hitTestBehavior(HitTestMode.Block)
+      .onClick(() => {
+        VibratorUtil.light();
+        this.changeSort(sortValue);
+      })
+  }
+
+  /**
+   * 评论区空状态卡片（0 条评论 / 只看楼主无回复 / 只看 TA 无回复）
+   */
+  @Builder
+  CommentEmptyCard() {
+    ListItem() {
+      Column({ space: 8 }) {
+        SymbolGlyph($r('sys.symbol.ellipsis_message'))
+          .fontSize(32)
+          .fontColor([$r('app.color.text_caption')])
+
+        Text(this.filterAuthorUid > 0
+          ? $r('app.string.comment_empty_filter_author')
+          : (this.onlyAuthorMode
+            ? $r('app.string.comment_empty_only_author')
+            : $r('app.string.comment_empty_title')))
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.text_secondary'))
+
+        if (this.filterAuthorUid > 0) {
+          Text($r('app.string.comment_clear_filter'))
+            .fontSize(13)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.themeState.accentText)
+            .padding({ left: 16, right: 16, top: 7, bottom: 7 })
+            .backgroundColor(this.themeState.badgeBg)
+            .borderRadius(RADIUS_PILL)
+            .margin({ top: 4 })
+            .hitTestBehavior(HitTestMode.Block)
+            .onClick(() => {
+              this.clearAuthorFilter();
+            })
+        } else if (!this.onlyAuthorMode) {
+          Text($r('app.string.comment_empty_desc'))
+            .fontSize(12)
+            .fontColor($r('app.color.text_caption'))
+
+          Text($r('app.string.comment_write_first'))
+            .fontSize(13)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.themeState.accentText)
+            .padding({ left: 18, right: 18, top: 7, bottom: 7 })
+            .backgroundColor(this.themeState.badgeBg)
+            .borderRadius(RADIUS_PILL)
+            .margin({ top: 4 })
+            .hitTestBehavior(HitTestMode.Block)
+            .onClick(() => {
+              this.openReplyBox();
+            })
+        }
+      }
+      .width('100%')
+      .padding({ top: 32, bottom: 32, left: 20, right: 20 })
+      .backgroundColor($r('app.color.card_background'))
+      .borderRadius(RADIUS_CARD)
+      .border({ width: BORDER_HAIRLINE, color: $r('app.color.divider') })
+      .justifyContent(FlexAlign.Center)
+      .alignItems(HorizontalAlign.Center)
+    }
+    .margin({ top: 0, bottom: 16 })
+  }
+
+  /**
+   * 帖子列表（信息栏 + 评论筛选条 + 上一页按钮 + 楼层 LazyForEach + 尾部加载中 + 悬浮回顶/退出沉浸）
    */
   @Builder
   PostList() {
-    List({ scroller: this.scroller }) {
-      // 帖子信息栏（标题 + 楼主正文 fragments + 楼主图片 mediaList + 浏览/评论/日期/点赞）
-      // 标题与楼主正文/图片合并显示在信息栏，避免分页后标题与内容分开
-      this.FirstPostHeader()
+    Stack({ alignContent: Alignment.BottomEnd }) {
+      List({ scroller: this.scroller }) {
+        // 帖子信息栏（OP作者 + 标题 + 楼主正文 + 楼主图片/视频 + 统计/点赞）
+        this.FirstPostHeader()
 
-      this.LoadPrevButton()
+        // 评论区概览与快捷筛选条（只看楼主 + 正序/倒序/热门 + 只看TA提示）
+        this.CommentHeaderBar()
 
-      // 楼层列表
-      LazyForEach(this.dataSource, (post: PostInfo, index: number) => {
-        ListItem() {
-          PostItem({
-            post: post,
-            isAuthor: post.author.uid === this.threadAuthorUid && this.threadAuthorUid > 0,
-            immersiveMode: this.isImmersiveMode,
-            imageLoadType: this.imageLoadTypeState.value,
-            isWifi: this.isWifiState.value,
-            themeState: this.themeState,
-            commentPreviewEnabled: this.commentPreviewState.value,
-            onAgreeClick: (p: PostInfo) => {
-              this.handleAgree(p).catch((err: Error) => {
-                Logger.error(TAG, `[ThreadPage] handleAgree failed: ${err.message}`);
-              });
-            },
-            onDisagreeClick: (p: PostInfo) => {
-              this.handleDisagree(p).catch((err: Error) => {
-                Logger.error(TAG, `[ThreadPage] handleDisagree failed: ${err.message}`);
-              });
-            },
-            onCommentClick: () => this.navigateToSubPosts(post),
-            onAuthorClick: () => this.navigateToUserProfile(
-              post.author.portrait,
-              post.author.name,
-              post.author.uid
-            ),
-            onAtClick: (uid: number, name: string) => this.navigateToUserProfile('', name, uid)
-          })
+        this.LoadPrevButton()
+
+        // 评论区空状态
+        if (!this.isLoading && this.errorMessage.length === 0 && this.postCount === 0 && this.threadTitle.length > 0) {
+          this.CommentEmptyCard()
         }
-        .margin({ top: 0, bottom: 10 })
-      }, (post: PostInfo) => `${post.pid}`)
 
-      if (this.isLoading && this.postCount > 0) {
-        ListItem() {
-          LoadingView({ message: getResourceString($r('app.string.loading_more')) })
-            .height(60)
-            .margin({ left: 0, right: 0 })
+        // 楼层列表
+        LazyForEach(this.dataSource, (post: PostInfo, index: number) => {
+          ListItem() {
+            PostItem({
+              post: post,
+              isAuthor: post.author.uid === this.threadAuthorUid && this.threadAuthorUid > 0,
+              threadAuthorUid: this.threadAuthorUid,
+              isFilteredAuthor: this.filterAuthorUid > 0 && post.author.uid === this.filterAuthorUid,
+              immersiveMode: this.isImmersiveMode,
+              imageLoadType: this.imageLoadTypeState.value,
+              isWifi: this.isWifiState.value,
+              themeState: this.themeState,
+              commentPreviewEnabled: this.commentPreviewState.value,
+              onAgreeClick: (p: PostInfo) => {
+                this.handleAgree(p).catch((err: Error) => {
+                  Logger.error(TAG, `[ThreadPage] handleAgree failed: ${err.message}`);
+                });
+              },
+              onDisagreeClick: (p: PostInfo) => {
+                this.handleDisagree(p).catch((err: Error) => {
+                  Logger.error(TAG, `[ThreadPage] handleDisagree failed: ${err.message}`);
+                });
+              },
+              onCommentClick: () => this.navigateToSubPosts(post),
+              onReplyClick: (p: PostInfo) => this.openReplyBox(p),
+              onAuthorClick: () => this.navigateToUserProfile(
+                post.author.portrait,
+                post.author.name,
+                post.author.uid
+              ),
+              onAtClick: (uid: number, name: string) => this.navigateToUserProfile('', name, uid),
+              onLinkClick: (link: string) => this.handleLinkClick(link),
+              onFilterAuthorClick: (uid: number, name: string) => this.toggleFilterAuthor(uid, name),
+              onCopyLinkClick: (p: PostInfo) => this.handleCopyPostLink(p)
+            })
+          }
+          .margin({ top: 0, bottom: 10 })
+        }, (post: PostInfo) => `${post.pid}`)
+
+        if (this.isLoading && this.postCount > 0) {
+          ListItem() {
+            LoadingView({ message: getResourceString($r('app.string.loading_more')) })
+              .height(60)
+              .margin({ left: 0, right: 0 })
+          }
         }
+      }
+      .width('100%')
+      .height('100%')
+      .divider({ strokeWidth: 0 })
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+      .cachedCount(8, true)
+      // #194 clip(false) + cachedCount(_, true) 让内容穿透到 titleBar 下方做模糊
+      .clip(false)
+      // #194 混合式：padding top 移到外层 Column，List 仅留小间距
+      .padding({ left: 16, right: 16, top: 8 })
+      .backgroundColor($r('app.color.page_background'))
+      .onScrollIndex((firstIndex: number) => {
+        const shouldShow: boolean = firstIndex >= 3;
+        if (shouldShow !== this.showBackToTop) {
+          this.showBackToTop = shouldShow;
+        }
+      })
+      .onReachEnd(() => this.onReachEnd())
+
+      // 深楼浏览一键「回顶」轻胶囊浮标
+      if (this.showBackToTop && !this.isImmersiveMode) {
+        Row({ space: 4 }) {
+          Text('↑')
+            .fontSize(13)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.themeState.accentText)
+          Text($r('app.string.comment_back_to_top'))
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.text_primary'))
+        }
+        .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+        .backgroundColor($r('app.color.card_background'))
+        .border({ width: BORDER_HAIRLINE, color: $r('app.color.divider') })
+        .borderRadius(RADIUS_PILL)
+        .margin({ right: 16, bottom: 14 })
+        .transition(TransitionEffect.OPACITY.animation({ duration: 200, curve: Curve.EaseOut }))
+        .hitTestBehavior(HitTestMode.Block)
+        .onClick(() => {
+          VibratorUtil.light();
+          this.scroller.scrollToIndex(0, true);
+        })
+      }
+
+      // 沉浸模式出口浮标（解决隐藏顶栏与底栏后无法退出的 UX 痛点）
+      if (this.isImmersiveMode) {
+        Row({ space: 4 }) {
+          Image($r('app.media.ic_eye'))
+            .width(14)
+            .height(14)
+            .fillColor($r('app.color.text_primary'))
+            .syncLoad(true)
+            .interpolation(ImageInterpolation.Low)
+          Text($r('app.string.comment_exit_immersive'))
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.text_primary'))
+        }
+        .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+        .backgroundColor($r('app.color.card_background'))
+        .border({ width: BORDER_HAIRLINE, color: $r('app.color.divider') })
+        .borderRadius(RADIUS_PILL)
+        .opacity(0.9)
+        .margin({ right: 16, bottom: 24 })
+        .transition(TransitionEffect.OPACITY.animation({ duration: 200, curve: Curve.EaseOut }))
+        .hitTestBehavior(HitTestMode.Block)
+        .onClick(() => {
+          VibratorUtil.light();
+          this.toggleImmersiveMode();
+        })
       }
     }
     .width('100%')
     .layoutWeight(1)
-    .divider({ strokeWidth: 0 })
-    .scrollBar(BarState.Off)
-    .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
-    .cachedCount(8, true)
-    // #194 clip(false) + cachedCount(_, true) 让内容穿透到 titleBar 下方做模糊（对齐 HomePage 混合式）
     .clip(false)
-    // #194 混合式：padding top 移到外层 Column，List 仅留小间距
-    .padding({ left: 16, right: 16, top: 8 })
-    .backgroundColor($r('app.color.page_background'))
-    .onReachEnd(() => this.onReachEnd())
   }
 
   /**
-   * 帖子信息栏（标题 + 楼主正文 fragments + mediaList + meta 行 + 点赞）（H10 抽取：悬浮底栏/普通两分支共用，见 build() 两处调用）
+   * 帖子信息栏（楼主作者行 + 标题 + 楼主正文 + 媒体/视频 + meta 行 + 点赞）
    */
   @Builder
   FirstPostHeader() {
-    // 帖子信息栏（标题 + 楼主正文 fragments + 楼主图片 mediaList + 浏览/评论/日期/点赞）
-    // 标题与楼主正文/图片合并显示在信息栏，避免分页后标题与内容分开
     if (this.threadTitle.length > 0) {
       ListItem() {
         Column() {
-          Text(this.threadTitle)
-            .fontSize(17)
-            .fontWeight(600)
-            .fontColor($r('app.color.text_primary'))
-            .lineHeight(24)
-
-          // 楼主正文 fragments（TEXT/LINK/AT/EMOJI），与 PostItem 渲染逻辑一致
-          if (this.firstPostFragments.length > 0) {
-            Text() {
-              ForEach(this.firstPostFragments, (frag: ContentFragment, idx: number) => {
-                if (frag.type === ContentFragmentType.LINK) {
-                  Span(frag.text)
-                    .fontColor(this.themeState.primary)
-                    .onClick(() => {
-                      this.showToast(frag.link);
-                    })
-                } else if (frag.type === ContentFragmentType.AT) {
-                  Span(frag.text)
-                    .fontColor(this.themeState.primary)
-                    .onClick(() => {
-                      this.navigateToUserProfile('', frag.text, frag.uid);
-                    })
-                } else if (frag.type === ContentFragmentType.EMOJI) {
-                  ImageSpan('https://static.tieba.baidu.com/tb/editor/images/client/' + frag.text + '.png')
-                    .width(20)
-                    .height(20)
-                    .verticalAlign(ImageSpanAlignment.CENTER)
-                } else if (frag.type === ContentFragmentType.VIDEO) {
-                  // #151 视频碎片不内联渲染，独立块在下方渲染，空 Span 占位避免 webUrl 当文本显示
-                  Span('')
-                } else {
-                  Span(frag.text)
-                }
-              }, (frag: ContentFragment, idx: number) => `${idx}_${frag.type}_${frag.text}`)
-            }
-            .fontSize(15)
-            .fontColor($r('app.color.text_primary'))
-            .margin({ top: 10 })
+          // 楼主原帖顶部强调色细条（快速与下方纯白/深灰评论卡片形成视觉区隔）
+          Row()
             .width('100%')
-            .lineHeight(24)
-          }
+            .height(3)
+            .backgroundColor(this.themeState.accentText)
+            .opacity(0.85)
 
-          // 楼主图片 mediaList（缩略图，点击跳转 ImageViewerPage）
-          if (this.firstPostMediaList.length > 0) {
-            Flex({ direction: FlexDirection.Row, wrap: FlexWrap.Wrap }) {
-              ForEach(this.firstPostMediaList, (media: MediaInfo, index: number) => {
-                Row() {
-                  this.FirstPostMediaImage(index, this.firstPostMediaList.length === 1)
+          Column() {
+            // 楼主作者信息行（非沉浸模式下展示，点击直达楼主主页）
+            if (!this.isImmersiveMode && (this.threadAuthor.uid > 0 || this.threadAuthor.name.length > 0 || this.threadAuthor.nickname.length > 0)) {
+              Row() {
+                Image(getAvatarImageUrl(this.threadAuthor.avatar, this.imageLoadTypeState.value, this.isWifiState.value))
+                  .width(34)
+                  .height(34)
+                  .borderRadius(17)
+                  .objectFit(ImageFit.Cover)
+                  .backgroundColor($r('app.color.input_background'))
+                  .alt($r('app.media.startIcon'))
+                  .border({ width: 1.5, color: this.themeState.accentText })
+                  .syncLoad(false)
+                  .interpolation(ImageInterpolation.Low)
+                  .onError(() => { /* 头像加载失败静默处理 */ })
+                  .hitTestBehavior(HitTestMode.Transparent)
+
+                Column() {
+                  Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+                    Text(resolveAuthorDisplayName(this.threadAuthor))
+                      .fontSize(14)
+                      .fontWeight(600)
+                      .fontColor($r('app.color.text_primary'))
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .margin({ right: 6, top: 1, bottom: 1 })
+
+                    AuthorBadgesRow({
+                      isAuthor: true,
+                      isBawu: this.threadAuthor.isBawu,
+                      level: this.threadAuthor.level,
+                      themeState: this.themeState
+                    })
+                  }
+
+                  if (this.threadCreateTime > 0) {
+                    Text(formatRelativeTime(this.threadCreateTime))
+                      .fontSize(12)
+                      .fontColor($r('app.color.text_caption'))
+                      .margin({ top: 1 })
+                  }
                 }
-                .width(this.firstPostMediaList.length === 1 ? '100%' : '48%')
-                .margin({ right: index % 2 === 0 && this.firstPostMediaList.length > 1 ? '4%' : 0, bottom: 4 })
-              }, (media: MediaInfo, idx: number) => `${media.url}_${idx}`)
-            }
-            .width('100%')
-            .margin({ top: 10 })
-          }
-
-          // #151 楼主帖视频碎片渲染：VIDEO 类型用 VideoCoverPlaceholder 懒创建（性能优化）
-          // P1 #3：themeState 链式传入，VideoPlayer 不再自己 connectTheme
-          ForEach(this.firstPostFragments, (frag: ContentFragment, idx: number) => {
-            if (frag.type === ContentFragmentType.VIDEO && frag.videoUrl.length > 0) {
-              VideoCoverPlaceholder({
-                videoUrl: frag.videoUrl,
-                coverUrl: frag.coverUrl,
-                videoWidth: frag.videoWidth,
-                videoHeight: frag.videoHeight,
-                imageLoadType: this.imageLoadTypeState.value,
-                isWifi: this.isWifiState.value,
-                themeState: this.themeState
+                .alignItems(HorizontalAlign.Start)
+                .margin({ left: 10 })
+                .layoutWeight(1)
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
+              .margin({ bottom: 10 })
+              .hitTestBehavior(HitTestMode.Transparent)
+              .onClick(() => {
+                if (this.threadAuthor.uid > 0 || this.threadAuthor.portrait.length > 0) {
+                  this.navigateToUserProfile(
+                    this.threadAuthor.portrait,
+                    this.threadAuthor.name,
+                    this.threadAuthor.uid
+                  );
+                }
               })
             }
-          }, (frag: ContentFragment, idx: number) => `firstpost_video_${idx}_${frag.videoUrl}`)
 
-          Row() {
-            if (this.threadViewNum > 0) {
+            Text(this.threadTitle)
+              .fontSize(18)
+              .fontWeight(600)
+              .fontColor($r('app.color.text_primary'))
+              .lineHeight(26)
+
+            // 楼主正文 fragments（复用 RichContentText，修复表情 https Bug 并接入 SafeLinkUtil）
+            if (this.firstPostFragments.length > 0) {
+              Column() {
+                RichContentText({
+                  fragments: this.firstPostFragments,
+                  themeState: this.themeState,
+                  fontSize: 15,
+                  lineHeight: 24,
+                  textColor: $r('app.color.text_primary'),
+                  emojiSize: 20,
+                  onAtClick: (uid: number, name: string) => {
+                    this.navigateToUserProfile('', name, uid);
+                  },
+                  onLinkClick: (link: string) => {
+                    this.handleLinkClick(link);
+                  }
+                })
+              }
+              .width('100%')
+              .margin({ top: 10 })
+            }
+
+            // 楼主图片 mediaList（缩略图，点击跳转 ImageViewerPage）
+            if (this.firstPostMediaList.length > 0) {
+              Flex({ direction: FlexDirection.Row, wrap: FlexWrap.Wrap }) {
+                ForEach(this.firstPostMediaList, (media: MediaInfo, index: number) => {
+                  Row() {
+                    this.FirstPostMediaImage(index, this.firstPostMediaList.length === 1)
+                  }
+                  .width(this.firstPostMediaList.length === 1 ? '100%' : '48%')
+                  .margin({ right: index % 2 === 0 && this.firstPostMediaList.length > 1 ? '4%' : 0, bottom: 4 })
+                }, (media: MediaInfo, idx: number) => `${media.url}_${idx}`)
+              }
+              .width('100%')
+              .margin({ top: 10 })
+            }
+
+            // #151 楼主帖视频碎片渲染（走预提取列表，无视频时 0 开销跳过）
+            if (this.firstPostVideoFragments.length > 0) {
+              ForEach(this.firstPostVideoFragments, (frag: ContentFragment, idx: number) => {
+                VideoCoverPlaceholder({
+                  videoUrl: frag.videoUrl,
+                  coverUrl: frag.coverUrl,
+                  videoWidth: frag.videoWidth,
+                  videoHeight: frag.videoHeight,
+                  imageLoadType: this.imageLoadTypeState.value,
+                  isWifi: this.isWifiState.value,
+                  themeState: this.themeState
+                })
+                  .margin({ top: 10 })
+              }, (frag: ContentFragment, idx: number) => `firstpost_video_${idx}_${frag.videoUrl}`)
+            }
+
+            Row() {
+              if (this.threadViewNum > 0) {
+                Row() {
+                  Image($r('app.media.ic_eye'))
+                    .width(14)
+                    .height(14)
+                    .fillColor($r('app.color.text_caption'))
+                    .syncLoad(true)
+                    .interpolation(ImageInterpolation.Low)
+                    .hitTestBehavior(HitTestMode.Transparent)
+                  Text(formatCount(this.threadViewNum))
+                    .fontSize(12)
+                    .maxLines(1)
+                    .fontColor($r('app.color.text_caption'))
+                    .margin({ left: 3 })
+                }
+                .alignItems(VerticalAlign.Center)
+              }
               Row() {
-                Image($r('app.media.ic_eye'))
+                Image($r('app.media.ic_message'))
                   .width(14)
                   .height(14)
                   .fillColor($r('app.color.text_caption'))
-                  // A5 图片优化：本地 SVG 图标
                   .syncLoad(true)
                   .interpolation(ImageInterpolation.Low)
-                  // #92 HitTestMode.Transparent：让触控穿透到父 List，避免 fling 期间碰到图片导致触控丢失
                   .hitTestBehavior(HitTestMode.Transparent)
-                Text(formatCount(this.threadViewNum))
+                Text(formatCount(this.threadReplyNum))
                   .fontSize(12)
+                  .maxLines(1)
                   .fontColor($r('app.color.text_caption'))
                   .margin({ left: 3 })
               }
               .alignItems(VerticalAlign.Center)
-            }
-            Row() {
-              Image($r('app.media.ic_message'))
-                .width(14)
-                .height(14)
-                .fillColor($r('app.color.text_caption'))
-                // A5 图片优化：本地 SVG 图标
-                .syncLoad(true)
-                .interpolation(ImageInterpolation.Low)
-                // #92 HitTestMode.Transparent：让触控穿透到父 List，避免 fling 期间碰到图片导致触控丢失
-                .hitTestBehavior(HitTestMode.Transparent)
-              Text(formatCount(this.threadReplyNum))
-                .fontSize(12)
-                .fontColor($r('app.color.text_caption'))
-                .margin({ left: 3 })
-            }
-            .alignItems(VerticalAlign.Center)
-            .margin({ left: 8 })
-            if (this.threadCreateTime > 0) {
-              Text(formatRelativeTime(this.threadCreateTime))
-                .fontSize(12)
-                .fontColor($r('app.color.text_caption'))
-                .margin({ left: 8 })
-            }
+              .margin({ left: this.threadViewNum > 0 ? 12 : 0 })
 
-            // #69 主题帖点赞按钮（meta 行右侧，对齐 issue 要求"信息栏添加点赞按钮"）
-            // 乐观更新 + 失败回滚，调用 handleThreadAgree(objType=3, pid=0)
-            Row() {
-              Image($r('app.media.ic_like'))
-                .width(14)
-                .height(14)
-                .fillColor(this.threadIsAgreed ? this.themeState.primary : $r('app.color.text_caption'))
-                // A5 图片优化：本地 SVG 图标
-                .syncLoad(true)
-                .interpolation(ImageInterpolation.Low)
-                // #92 HitTestMode.Transparent：让触控穿透到父 List，避免 fling 期间碰到图片导致触控丢失
-                .hitTestBehavior(HitTestMode.Transparent)
-              if (this.threadAgreeNum > 0) {
-                Text(formatCount(this.threadAgreeNum))
+              if (this.isImmersiveMode && this.threadCreateTime > 0) {
+                Text(formatRelativeTime(this.threadCreateTime))
                   .fontSize(12)
-                  .fontColor(this.threadIsAgreed ? this.themeState.primary : $r('app.color.text_caption'))
-                  .margin({ left: 3 })
+                  .maxLines(1)
+                  .fontColor($r('app.color.text_caption'))
+                  .margin({ left: 12 })
               }
+
+              Blank()
+
+              // #69 主题帖点赞按钮（SymbolGlyph + BounceSymbolEffect + 真乐观更新）
+              Row({ space: 4 }) {
+                SymbolGlyph(this.threadIsAgreed ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
+                  .fontSize(16)
+                  .fontColor([this.threadIsAgreed ? this.themeState.accentText : $r('app.color.text_caption')])
+                  .symbolEffect(new BounceSymbolEffect(EffectScope.WHOLE, EffectDirection.UP), this.threadAgreeTrigger)
+                  .hitTestBehavior(HitTestMode.Transparent)
+                if (this.threadAgreeNum > 0) {
+                  Text(formatCount(this.threadAgreeNum))
+                    .fontSize(12)
+                    .maxLines(1)
+                    .fontWeight(this.threadIsAgreed ? FontWeight.Medium : FontWeight.Normal)
+                    .fontColor(this.threadIsAgreed ? this.themeState.accentText : $r('app.color.text_caption'))
+                }
+              }
+              .alignItems(VerticalAlign.Center)
+              .padding({ left: 8, right: 2, top: 4, bottom: 4 })
+              .hitTestBehavior(HitTestMode.Block)
+              .onClick(() => {
+                this.handleThreadAgree().catch((err: Error) => {
+                  Logger.error(TAG, `[ThreadPage] handleThreadAgree failed: ${err.message}`);
+                });
+              })
             }
-            .alignItems(VerticalAlign.Center)
-            .margin({ left: 'auto' })
-            .hitTestBehavior(HitTestMode.Block)
-            .onClick(() => {
-              this.handleThreadAgree();
-            })
+            .width('100%')
+            .margin({ top: 12 })
+            .padding({ top: 10 })
+            .border({ width: { top: BORDER_HAIRLINE }, color: $r('app.color.op_post_border') })
           }
-          .margin({ top: 8 })
+          .width('100%')
+          .padding({ left: 16, right: 16, top: 14, bottom: 12 })
+          .alignItems(HorizontalAlign.Start)
         }
         .width('100%')
-        .padding({ left: 16, right: 16, top: 12, bottom: 12 })
-        .backgroundColor($r('app.color.card_background'))
+        .backgroundColor($r('app.color.op_post_background'))
         .borderRadius(RADIUS_CARD)
-        .border({ width: BORDER_HAIRLINE, color: $r('app.color.divider') })
+        .border({ width: 0.75, color: $r('app.color.op_post_border') })
+        .clip(true)
         .alignItems(HorizontalAlign.Start)
       }
-      .margin({ top: 0, bottom: 12 })
+      .margin({ top: 0, bottom: 14 })
     }
   }
 
@@ -2058,7 +2684,8 @@ export struct ThreadPage {
           } else {
             Text(getResourceString($r('app.string.btn_load_previous')))
               .fontSize(14)
-              .fontColor(this.themeState.primary)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.themeState.accentText)
           }
         }
         .width('100%')
@@ -2342,16 +2969,15 @@ export struct ThreadPage {
     // 内嵌回复框（bindSheet 半模态）
     // #93 修复回复工具栏不跟键盘上移：
     .bindSheet($$this.showReplySheet, this.ReplySheetBuilder(), {
-      // #240 沉浸式 sheet：移除系统三件套（title/dragBar/showClose），改 SheetSize.LARGE 接近全屏
-      // 顶部约 80vp 空隙保留可见下层帖子上下文；自定义顶栏由 ReplyBox 内部 @Builder TopBar() 提供（#242 实施）
-      height: SheetSize.LARGE,
+      // 默认紧凑自适应高度（ReplyBox 内部默认 120vp 舒适输入高度，支持拖拽顶柄或点击按钮手动调高）
+      height: SheetSize.FIT_CONTENT,
+      dragBar: false,
       backgroundColor: $r('app.color.card_background'),
       // #296 应用级沉浸光感开启后显式关闭本 sheet 材质：输入面需稳定对比度，
       // 接近全屏的实时模糊 GPU/功耗开销大；API<26 设备返回 undefined 行为不变
       systemMaterial: resolveReplySheetMaterial(),
       showClose: false,
-      // 沉浸式全屏窗口下内置键盘避让（TRANSLATE_AND_RESIZE / RESIZE_ONLY）实测均不压缩 LARGE 面板，
-      // 置 NONE 关闭，由 ReplyBox 监听 keyboardHeightChange 手动加底部 padding 避让
+      // 沉浸式全屏窗口下内置键盘避让实测不稳定，置 NONE 关闭，由 ReplyBox 监听 keyboardHeightChange 手动避让
       keyboardAvoidMode: SheetKeyboardAvoidMode.NONE,
       onAppear: () => {
         // #84 sheet 出现后主动让 TextArea 获焦，触发输入法弹出
