@@ -9,9 +9,13 @@ import { AppStorageManager } from '../data/AppStorage';
 import { StringPrefs } from '../data/PreferenceKeys';
 import { UploadedPicInfo } from '../utils/ImageUploader';
 import { connectTheme, ThemeState } from '../theme/ThemeManager';
+import { RADIUS_SM, BORDER_HAIRLINE } from '../theme/DesignTokens';
 import { VibratorUtil } from '../utils/VibratorUtil';
-import { PostInfo, ContentFragment, ContentFragmentType, UserInfo } from '../model/ForumModels';
+import { PostInfo } from '../model/ForumModels';
 import { formatRelativeTime } from '../utils/TimeUtil';
+import { RichContentText } from './RichContentText';
+import { resolveAuthorDisplayName, normalizeFloorNumber } from '../utils/CommentRenderUtil';
+import { loadReplyDraft, saveReplyDraft, clearReplyDraft } from '../utils/DraftManager';
 import { Logger } from '../utils/Logger';
 
 const TAG: string = 'ReplyBox';
@@ -136,23 +140,38 @@ export struct ReplyBox {
   private keyboardWindow: window.Window | null = null;
   /** 组件销毁标志：异步回调内守卫，避免销毁后写 @Local */
   private isDestroyed: boolean = false;
+  /** 是否已成功发送（决定销毁时是否保留未发草稿） */
+  private didSendSuccess: boolean = false;
 
   // Toast 提示 helper（API 12+ 推荐用 UIContext.getPromptAction() 替代全局 promptAction）
   private showToast(message: string): void {
-    this.getUIContext().getPromptAction().showToast({ message });
+    try {
+      this.getUIContext().getPromptAction().showToast({ message });
+    } catch (err) {
+      Logger.warn(TAG, `[ReplyBox] showToast failed: ${(err as Error).message}`);
+    }
   }
 
   async aboutToAppear(): Promise<void> {
     this.emoticons = EmoticonManager.getAllEmoticons();
     this.registerKeyboardListener();
+    // 恢复同回复目标下尚未发送的草稿（防止误关闭半模态导致长回复丢失）
+    const savedDraft: string = loadReplyDraft(this.tid, this.postId, this.subPostId);
+    if (savedDraft.length > 0 && this.content.length === 0) {
+      this.content = savedDraft;
+      this.showToast(getResourceString($r('app.string.reply_draft_restored')));
+    }
     // 读取当前用户显示名（对齐 TiebaLite AccountUtil.nameShow，HarmonyOS 用 AppStorage 存储）
     try {
       const nickname: string = await AppStorageManager.getInstance().getString(StringPrefs.NICKNAME.key);
+      if (this.isDestroyed) {
+        return;
+      }
       this.nameShow = nickname;
     } catch (err) {
       Logger.warn(TAG, `[ReplyBox] read nickname failed: ${(err as Error).message}`);
     }
-    if (this.nameShow.length === 0) {
+    if (!this.isDestroyed && this.nameShow.length === 0) {
       this.nameShow = getResourceString($r('app.string.profile_default_name'));
       Logger.warn(TAG, '[ReplyBox] nameShow is empty, fallback to default');
     }
@@ -193,6 +212,10 @@ export struct ReplyBox {
 
   aboutToDisappear(): void {
     this.isDestroyed = true;
+    // 未发送成功时自动保存草稿，关闭回看原帖再回来可无缝续写
+    if (!this.didSendSuccess) {
+      saveReplyDraft(this.tid, this.postId, this.subPostId, this.content);
+    }
     if (this.keyboardWindow !== null) {
       try {
         this.keyboardWindow.off('keyboardHeightChange');
@@ -203,12 +226,38 @@ export struct ReplyBox {
     }
   }
 
+  /** 被回复用户的可读显示名（优先 nickname，兼容纯 replyUserName） */
+  private getReplyTargetDisplayName(): string {
+    if (this.originalPost.pid > 0) {
+      return resolveAuthorDisplayName(this.originalPost.author, this.replyUserName);
+    }
+    return this.replyUserName;
+  }
+
   /** placeholder 提示文案 */
   buildPlaceholder(): string {
-    if (this.isSubPostReply()) {
-      return getResourceString($r('app.string.reply_subpost_placeholder', this.replyUserName));
+    const targetName: string = this.getReplyTargetDisplayName();
+    if (this.isSubPostReply() && targetName.length > 0) {
+      return getResourceString($r('app.string.reply_subpost_placeholder', targetName));
     }
     return getResourceString($r('app.string.reply_thread_placeholder'));
+  }
+
+  /** 一键清空当前输入与对应草稿 */
+  private clearDraftAndContent(): void {
+    this.content = '';
+    clearReplyDraft(this.tid, this.postId, this.subPostId);
+  }
+
+  /** 字数计数器颜色（接近上限预警、达上限高亮警示） */
+  private getCounterColor(): ResourceColor {
+    if (this.content.length >= MAX_CONTENT_LENGTH) {
+      return $r('app.color.error');
+    }
+    if (this.content.length >= Math.floor(MAX_CONTENT_LENGTH * 0.9)) {
+      return $r('app.color.warning');
+    }
+    return $r('app.color.text_caption');
   }
 
   /**
@@ -420,6 +469,8 @@ export struct ReplyBox {
       if (result.needVcode) {
         this.showToast(getResourceString($r('app.string.reply_need_vcode')));
       } else if (result.pid > 0) {
+        this.didSendSuccess = true;
+        clearReplyDraft(this.tid, this.postId, this.subPostId);
         this.showToast(getResourceString($r('app.string.reply_success')));
         if (this.onSentSuccess) {
           this.onSentSuccess();
@@ -545,7 +596,11 @@ export struct ReplyBox {
       // #243 原帖预览卡片（仅楼中楼场景 originalPost.pid > 0 时显示）
       // 解决"看不到原帖上下文"痛点，点击展开/收起完整正文
       if (this.originalPost.pid > 0) {
-        this.OriginalPostPreview()
+        Column() {
+          this.OriginalPostPreview()
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, top: 8 })
       }
 
       // 已选图片预览（有图时显示在 TextArea 上方）
@@ -576,7 +631,7 @@ export struct ReplyBox {
           }
         })
 
-      // #242 底部工具栏：图片按钮 + 表情按钮 + 楼中楼提示 + Blank + 原图开关 + 字数提示
+      // #242 底部工具栏：图片按钮 + 表情按钮 + 楼中楼提示 + Blank + 清空 + 原图开关 + 字数提示
       // 发送按钮已移到顶栏 TopBar，字数提示移到右侧与原图开关并排
       Row() {
         // 图片选择按钮
@@ -585,7 +640,7 @@ export struct ReplyBox {
             .width(24)
             .height(24)
             .fillColor(this.selectedImages.length > 0
-              ? this.themeState.primary
+              ? this.themeState.accentText
               : $r('app.color.text_secondary'))
             // A5 图片优化：本地 SVG 小图同步加载避免闪烁
             .syncLoad(true)
@@ -607,7 +662,7 @@ export struct ReplyBox {
             .width(24)
             .height(24)
             .fillColor(this.showEmojiPanel
-              ? this.themeState.primary
+              ? this.themeState.accentText
               : $r('app.color.text_secondary'))
             // A5 图片优化：本地 SVG 小图同步加载避免闪烁
             .syncLoad(true)
@@ -620,33 +675,46 @@ export struct ReplyBox {
         .onClick(() => this.toggleEmojiPanel())
 
         // 楼中楼提示标签
-        if (this.isSubPostReply() && this.replyUserName.length > 0) {
-          Text(getResourceString($r('app.string.reply_to_user_label', this.replyUserName)))
+        if (this.isSubPostReply() && this.getReplyTargetDisplayName().length > 0) {
+          Text(getResourceString($r('app.string.reply_to_user_label', this.getReplyTargetDisplayName())))
             .fontSize(12)
-            .fontColor($r('app.color.text_caption'))
-            .margin({ left: 8 })
+            .fontColor($r('app.color.text_secondary'))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .constraintSize({ maxWidth: '34%' })
+            .margin({ left: 6 })
         }
         Blank()
+        // 有草稿/输入内容时提供一键清空入口
+        if (this.content.length > 0 && !this.isSending && !this.isUploading) {
+          Text($r('app.string.reply_clear_content'))
+            .fontSize(12)
+            .fontColor($r('app.color.text_secondary'))
+            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+            .margin({ right: 4 })
+            .hitTestBehavior(HitTestMode.Block)
+            .onClick(() => this.clearDraftAndContent())
+        }
         // 原图开关（仅有图时显示）
         if (this.selectedImages.length > 0) {
           Text(getResourceString($r('app.string.reply_origin_image')))
             .fontSize(12)
             .fontColor(this.isOriginImage
-              ? this.themeState.primary
+              ? this.themeState.accentText
               : $r('app.color.text_caption'))
             .padding({ left: 8, right: 8, top: 4, bottom: 4 })
             .borderRadius(4)
             .border({ width: 0.5, color: this.isOriginImage
-              ? this.themeState.primary
+              ? this.themeState.accentText
               : $r('app.color.divider') })
             .margin({ right: 8 })
             .hitTestBehavior(HitTestMode.Block)
             .onClick(() => this.toggleOriginImage())
         }
-        // #242 字数提示移到右侧（与原图开关并排，紧贴最右）
+        // #242 字数提示移到右侧（接近上限自动变色提醒）
         Text(`${this.content.length}/${MAX_CONTENT_LENGTH}`)
           .fontSize(12)
-          .fontColor($r('app.color.text_caption'))
+          .fontColor(this.getCounterColor())
       }
       .width('100%')
       .height(48)
@@ -729,7 +797,7 @@ export struct ReplyBox {
         .fontSize(15)
         .fontWeight(FontWeight.Medium)
         .fontColor(this.canSend()
-          ? this.themeState.primary
+          ? this.themeState.accentText
           : $r('app.color.text_caption'))
         .padding({ left: 12, right: 12, top: 6, bottom: 6 })
         .hitTestBehavior(HitTestMode.Block)
@@ -781,76 +849,73 @@ export struct ReplyBox {
   @Builder
   OriginalPostPreview() {
     Column() {
-      // 头部：头像 + 用户名/楼层 + 时间
-      Row() {
-        // 头像（28vp 圆形）
-        Image(this.originalPost.author.avatar)
-          .width(28)
-          .height(28)
-          .borderRadius(14)
-          .backgroundColor($r('app.color.divider'))
-          .alt($r('app.media.ic_profile'))
-          .objectFit(ImageFit.Cover)
-          .syncLoad(true)
-          .interpolation(ImageInterpolation.Low)
+      Column() {
+        // 头部：头像 + 昵称/楼层 + 时间
+        Row() {
+          // 头像（28vp 圆形）
+          Image(this.originalPost.author.avatar)
+            .width(28)
+            .height(28)
+            .borderRadius(14)
+            .backgroundColor($r('app.color.divider'))
+            .alt($r('app.media.ic_profile'))
+            .objectFit(ImageFit.Cover)
+            .syncLoad(true)
+            .interpolation(ImageInterpolation.Low)
 
-        // 用户名 + 楼层号
-        Column() {
-          Text(this.originalPost.author.name)
-            .fontSize(13)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.text_primary'))
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-          Text(`#${this.originalPost.floor}`)
-            .fontSize(12)
+          // 用户名 + 规范化楼层号
+          Column() {
+            Text(resolveAuthorDisplayName(this.originalPost.author))
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.text_primary'))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            if (normalizeFloorNumber(this.originalPost.floor) > 0) {
+              Text(`#${normalizeFloorNumber(this.originalPost.floor)}`)
+                .fontSize(11.5)
+                .fontColor($r('app.color.text_caption'))
+                .margin({ top: 1 })
+            }
+          }
+          .alignItems(HorizontalAlign.Start)
+          .margin({ left: 8 })
+          .layoutWeight(1)
+
+          // 时间（右对齐）
+          Text(formatRelativeTime(this.originalPost.createTime))
+            .fontSize(11)
             .fontColor($r('app.color.text_caption'))
-            .margin({ top: 2 })
         }
-        .alignItems(HorizontalAlign.Start)
-        .margin({ left: 8 })
-        .layoutWeight(1)
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
 
-        // 时间（右对齐）
-        Text(formatRelativeTime(this.originalPost.createTime))
-          .fontSize(11)
-          .fontColor($r('app.color.text_caption'))
+        // 正文预览（统一使用 RichContentText，收起态 2 行、展开态完整显示）
+        RichContentText({
+          fragments: this.originalPost.fragments,
+          fallbackText: this.originalPost.content,
+          themeState: this.themeState,
+          fontSize: 13.5,
+          lineHeight: 20,
+          textColor: $r('app.color.comment_text'),
+          emojiSize: 16,
+          maxLines: this.isOriginalPostExpanded ? 0 : 2,
+          enableInteraction: false
+        })
+          .margin({ top: 8 })
       }
       .width('100%')
-      .alignItems(VerticalAlign.Center)
-
-      // 正文预览（富文本渲染）
-      // 收起态：maxLines(2) + Ellipsis；展开态：完整显示
-      Text() {
-        ForEach(this.originalPost.fragments, (frag: ContentFragment, idx: number) => {
-          if (frag.type === ContentFragmentType.LINK) {
-            Span(frag.text)
-              .fontColor(this.themeState.primary)
-          } else if (frag.type === ContentFragmentType.AT) {
-            Span(frag.text)
-              .fontColor(this.themeState.primary)
-          } else if (frag.type === ContentFragmentType.EMOJI) {
-            ImageSpan(EmoticonManager.getEmoticonUrl(frag.text))
-              .width(16)
-              .height(16)
-              .verticalAlign(ImageSpanAlignment.CENTER)
-          } else {
-            Span(frag.text)
-          }
-        }, (frag: ContentFragment, idx: number) => `${idx}_${frag.type}_${frag.text}`)
-      }
-      .fontSize(13)
-      .fontColor($r('app.color.text_primary'))
-      .lineHeight(20)
-      .margin({ top: 8 })
-      .maxLines(this.isOriginalPostExpanded ? undefined : 2)
-      .textOverflow({ overflow: TextOverflow.Ellipsis })
+      .padding({ left: 10 })
+      .border({
+        width: { left: 2.5 },
+        color: $r('app.color.comment_accent_bar')
+      })
     }
     .width('100%')
-    .padding(12)
-    .margin({ left: 16, right: 16, top: 8 })
-    .borderRadius(8)
-    .backgroundColor($r('app.color.input_background'))
+    .padding({ left: 10, right: 12, top: 10, bottom: 10 })
+    .borderRadius(RADIUS_SM)
+    .backgroundColor($r('app.color.comment_surface'))
+    .border({ width: BORDER_HAIRLINE, color: $r('app.color.comment_surface_border') })
     .hitTestBehavior(HitTestMode.Block)
     .onClick(() => this.toggleOriginalPostExpanded())
   }

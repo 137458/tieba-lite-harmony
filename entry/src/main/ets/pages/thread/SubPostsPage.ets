@@ -1,21 +1,30 @@
-import { HdsNavDestination, ScrollEffectType, hdsMaterial } from '@kit.UIDesignKit';
+import { HdsNavDestination, ScrollEffectType } from '@kit.UIDesignKit';
 import { inputMethod } from '@kit.IMEKit';
 import { TiebaAPI } from '../../api/TiebaAPI';
-import { SubPostInfo, PostInfo, ContentFragment, ContentFragmentType, UserInfo } from '../../model/ForumModels';
+import { SubPostInfo, PostInfo } from '../../model/ForumModels';
 import { ImageLoadTypeState, IsWifiState, MaterialLevelState, SafeBottomState, connectImageLoadType, connectIsWifi, connectMaterialLevel, connectSafeBottom } from '../../model/AppStorageV2Models';
 import { MATERIAL_TYPE_IMMERSIVE, resolveMaterialLevel, resolveReplySheetMaterial } from '../../theme/MaterialUtil';
 import { LoadingView } from '../../components/LoadingView';
 import { ErrorView } from '../../components/ErrorView';
 import { ReplyBox, ReplyTarget } from '../../components/ReplyBox';
+import { RichContentText, AuthorBadgesRow } from '../../components/RichContentText';
 import { getResourceString } from '../../utils/ResourceUtil';
 import { formatRelativeTime } from '../../utils/TimeUtil';
-import { EmoticonManager } from '../../utils/EmoticonManager';
+import { formatCount } from '../../utils/FormatUtil';
 import { CommonDataSource } from '../../utils/CommonDataSource';
 import { getAvatarImageUrl } from '../../utils/ImageLoadUtil';
 import { connectTheme, ThemeState } from '../../theme/ThemeManager';
+import { RADIUS_CARD, RADIUS_PILL, BORDER_HAIRLINE } from '../../theme/DesignTokens';
 import { VibratorUtil } from '../../utils/VibratorUtil';
-import { RouterUtil, SubPostsNavParams, UserProfileNavParams } from '../../utils/RouterUtil';
+import { RouterUtil, SubPostsNavParams, UserProfileNavParams, ThreadNavParams } from '../../utils/RouterUtil';
 import { getStatusBarHeight } from '../../utils/StatusBarUtil';
+import {
+  resolveAuthorDisplayName,
+  normalizeFloorNumber,
+  isHotComment,
+  extractCopyableCommentText
+} from '../../utils/CommentRenderUtil';
+import { handleSafeLinkClick, copyTextToClipboard } from '../../utils/SafeLinkUtil';
 import { Logger } from '../../utils/Logger';
 
 const TAG: string = 'SubPostsPage';
@@ -55,134 +64,194 @@ const REPLY_LOCATE_SCROLL_DELAY_MS: number = 100;
 @ComponentV2
 struct SubPostItemView {
   @Require @Param post: SubPostInfo;
+  // 性能优化：themeState 由父组件传入，避免每个复用卡片独立 connectTheme()
+  @Require @Param themeState: ThemeState;
+  /** 是否为主题帖楼主发言 */
+  @Param isThreadAuthor: boolean = false;
   /** 点赞回调（父组件传入，乐观更新 + 失败回滚） */
   @Event onAgreeClick?: (post: SubPostInfo) => void;
-  /** 回复按钮回调（跳转 ReplyPage） */
+  /** 回复按钮回调（打开 ReplyBox） */
   @Event onReplyClick?: (post: SubPostInfo) => void;
   /** 点击作者头像/名字回调（跳转用户主页） */
   @Event onAuthorClick?: (portrait: string, name: string, uid: number) => void;
   /** 点击 @用户 回调（跳转被@用户主页，仅 uid + 昵称） */
   @Event onAtClick?: (uid: number, name: string) => void;
+  /** 点击评论区链接回调（走 SafeLinkUtil 协议白名单与域名确认） */
+  @Event onLinkClick?: (link: string) => void;
   // #79 图片加载策略：由父组件从 AppStorageV2 传入
   @Param imageLoadType: number = 0;
   @Param isWifi: boolean = false;
-  @Local themeState: ThemeState = connectTheme();
+  /** 点赞弹跳动效计数器 */
+  @Local agreeTrigger: number = 0;
+
+  @Computed
+  get displayAuthorName(): string {
+    return resolveAuthorDisplayName(this.post.author);
+  }
+
+  @Computed
+  get isHot(): boolean {
+    return isHotComment(this.post.agreeNum, 0);
+  }
+
+  aboutToReuse(params: Object): void {
+    this.agreeTrigger = 0;
+  }
 
   // Toast 提示 helper（API 12+ 推荐用 UIContext.getPromptAction() 替代全局 promptAction）
   private showToast(message: string): void {
-    this.getUIContext().getPromptAction().showToast({ message });
+    try {
+      this.getUIContext().getPromptAction().showToast({ message });
+    } catch (err) {
+      Logger.warn(TAG, `[SubPostItemView] showToast failed: ${(err as Error).message}`);
+    }
+  }
+
+  private copySubPostText(): void {
+    const text: string = extractCopyableCommentText(this.post.fragments, this.post.content);
+    if (text.length === 0) {
+      this.showToast(getResourceString($r('app.string.copy_failed')));
+      return;
+    }
+    copyTextToClipboard(text).then((ok: boolean) => {
+      this.showToast(getResourceString(ok ? $r('app.string.copied_to_clipboard') : $r('app.string.copy_failed')));
+    });
+  }
+
+  private buildMoreMenuItems(): MenuElement[] {
+    return [
+      {
+        value: getResourceString($r('app.string.comment_action_reply')),
+        action: () => {
+          if (this.onReplyClick) {
+            this.onReplyClick(this.post);
+          }
+        }
+      },
+      {
+        value: getResourceString($r('app.string.comment_action_copy')),
+        action: () => {
+          this.copySubPostText();
+        }
+      }
+    ];
   }
 
   build() {
     Column() {
-      // 作者行
+      // 作者行 + 更多菜单
       Row() {
-        // #79 接入图片加载策略：shouldLoad=false 时返回空串，Image 组件显示 alt 占位图
-        Image(getAvatarImageUrl(this.post.author.avatar, this.imageLoadType, this.isWifi))
-          .width(28)
-          .height(28)
-          .borderRadius(14)
-          .objectFit(ImageFit.Cover)
-          .backgroundColor($r('app.color.input_background'))
-          .alt($r('app.media.startIcon'))
-          .syncLoad(false)
-          .interpolation(ImageInterpolation.Low)
-          .onError(() => { /* 头像加载失败静默处理 */ })
-          // #92 HitTestMode.Transparent：让触控穿透到父 List，避免 fling 期间碰到图片导致触控丢失
-          .hitTestBehavior(HitTestMode.Transparent)
+        Row() {
+          // #79 接入图片加载策略：shouldLoad=false 时返回空串，Image 组件显示 alt 占位图
+          Image(getAvatarImageUrl(this.post.author.avatar, this.imageLoadType, this.isWifi))
+            .width(30)
+            .height(30)
+            .borderRadius(15)
+            .objectFit(ImageFit.Cover)
+            .backgroundColor($r('app.color.input_background'))
+            .alt($r('app.media.startIcon'))
+            .border(this.isThreadAuthor ? { width: 1.5, color: this.themeState.accentText } : { width: 0 })
+            .syncLoad(false)
+            .interpolation(ImageInterpolation.Low)
+            .onError(() => { /* 头像加载失败静默处理 */ })
+            // #92 HitTestMode.Transparent：让触控穿透到父 List，避免 fling 期间碰到图片导致触控丢失
+            .hitTestBehavior(HitTestMode.Transparent)
 
-        Column() {
-          Text(this.post.author.nickname.length > 0 ? this.post.author.nickname : this.post.author.name)
-            .fontSize(13)
-            .fontColor($r('app.color.text_primary'))
-            .fontWeight(600)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-          Text(formatRelativeTime(this.post.createTime))
-            .fontSize(11)
-            .fontColor($r('app.color.text_caption'))
-            .margin({ top: 2 })
+          Column() {
+            Row({ space: 6 }) {
+              Text(this.displayAuthorName)
+                .fontSize(13.5)
+                .fontColor($r('app.color.text_primary'))
+                .fontWeight(600)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .constraintSize({ maxWidth: '62%' })
+
+              AuthorBadgesRow({
+                isAuthor: this.isThreadAuthor,
+                isBawu: this.post.author.isBawu,
+                level: this.post.author.level,
+                isHot: this.isHot,
+                themeState: this.themeState
+              })
+            }
+            .alignItems(VerticalAlign.Center)
+
+            Text(formatRelativeTime(this.post.createTime))
+              .fontSize(11)
+              .fontColor($r('app.color.text_caption'))
+              .margin({ top: 2 })
+          }
+          .alignItems(HorizontalAlign.Start)
+          .margin({ left: 8 })
+          .layoutWeight(1)
         }
-        .alignItems(HorizontalAlign.Start)
-        .margin({ left: 8 })
         .layoutWeight(1)
+        .alignItems(VerticalAlign.Center)
+        // #92 HitTestMode.Transparent：让触控穿透到父 List，避免 fling 期间碰到用户行导致触控丢失
+        .hitTestBehavior(HitTestMode.Transparent)
+        .onClick(() => {
+          if (this.onAuthorClick) {
+            this.onAuthorClick(this.post.author.portrait, this.post.author.name, this.post.author.uid);
+          }
+        })
+
+        // 更多菜单（回复 / 复制内容）
+        Row() {
+          Image($r('app.media.ic_more'))
+            .width(15)
+            .height(15)
+            .fillColor($r('app.color.text_caption'))
+            .syncLoad(true)
+            .interpolation(ImageInterpolation.Low)
+            .hitTestBehavior(HitTestMode.Transparent)
+        }
+        .width(28)
+        .height(28)
+        .borderRadius(14)
+        .justifyContent(FlexAlign.Center)
+        .hitTestBehavior(HitTestMode.Block)
+        .bindMenu(this.buildMoreMenuItems())
       }
       .width('100%')
       .alignItems(VerticalAlign.Center)
-      // #92 HitTestMode.Transparent：让触控穿透到父 List，避免 fling 期间碰到用户行导致触控丢失
-      .hitTestBehavior(HitTestMode.Transparent)
-      .onClick(() => {
-        if (this.onAuthorClick) {
-          this.onAuthorClick(this.post.author.portrait, this.post.author.name, this.post.author.uid);
+
+      // 富文本内容（统一使用 RichContentText：安全链接校验 + 表情白名单 + BiDi 文本净化 + WCAG 强调色）
+      RichContentText({
+        fragments: this.post.fragments,
+        fallbackText: this.post.content,
+        themeState: this.themeState,
+        fontSize: 14.5,
+        lineHeight: 22,
+        textColor: $r('app.color.text_primary'),
+        emojiSize: 18,
+        onAtClick: (uid: number, name: string) => {
+          if (this.onAtClick) {
+            this.onAtClick(uid, name);
+          }
+        },
+        onLinkClick: (link: string) => {
+          if (this.onLinkClick) {
+            this.onLinkClick(link);
+          }
         }
       })
-
-      // 富文本内容（复用 PostItem 渲染方案）
-      if (this.post.fragments.length > 0) {
-        Text() {
-          ForEach(this.post.fragments, (frag: ContentFragment, idx: number) => {
-            if (frag.type === ContentFragmentType.LINK) {
-              Span(frag.text)
-                .fontColor(this.themeState.primary)
-                .onClick(() => {
-                  this.showToast(frag.link);
-                })
-            } else if (frag.type === ContentFragmentType.AT) {
-              Span(frag.text)
-                .fontColor(this.themeState.primary)
-                .onClick(() => {
-                  if (this.onAtClick) {
-                    this.onAtClick(frag.uid, frag.text);
-                  }
-                })
-            } else if (frag.type === ContentFragmentType.EMOJI) {
-              // 复用 EmoticonManager 构造 CDN URL，统一 URL 构造逻辑
-              ImageSpan(EmoticonManager.getEmoticonUrl(frag.text))
-                .width(18)
-                .height(18)
-                .verticalAlign(ImageSpanAlignment.CENTER)
-            } else {
-              Span(frag.text)
-            }
-          }, (frag: ContentFragment, idx: number) => `${idx}_${frag.type}_${frag.text}`)
-        }
-        .fontSize(14)
-        .fontColor($r('app.color.text_primary'))
         .margin({ top: 8 })
-        .width('100%')
-        .lineHeight(22)
-      } else {
-        // fallback：fragments 为空时用纯 content
-        Text(this.post.content)
-          .fontSize(14)
-          .fontColor($r('app.color.text_primary'))
-          .margin({ top: 8 })
-          .width('100%')
-          .lineHeight(22)
-      }
 
-      // 操作行：回复按钮 + 点赞按钮（右对齐）
+      // 操作行：快捷回复 + 原生 SymbolGlyph 弹跳点赞
       Row() {
-        // #74 回复按钮：跳转 ReplyPage 回复该楼中楼
-        Row() {
-          Image($r('app.media.ic_chat_bubble'))
-            .width(14)
-            .height(14)
-            .fillColor($r('app.color.text_caption'))
-            // A5 图片优化：本地 SVG 图标
-            .syncLoad(true)
-            .interpolation(ImageInterpolation.Low)
-            // #92 HitTestMode.Transparent：让触控穿透到父 List，避免 fling 期间碰到图片导致触控丢失
+        Row({ space: 4 }) {
+          SymbolGlyph($r('sys.symbol.ellipsis_message'))
+            .fontSize(15)
+            .fontColor([$r('app.color.text_caption')])
             .hitTestBehavior(HitTestMode.Transparent)
-          Text(getResourceString($r('app.string.reply_button_label')))
+          Text($r('app.string.reply_button_label'))
             .fontSize(12)
             .fontColor($r('app.color.text_caption'))
-            .margin({ left: 3 })
+            .hitTestBehavior(HitTestMode.Transparent)
         }
         .alignItems(VerticalAlign.Center)
-        .padding({ left: 0, right: 8, top: 8, bottom: 8 })
-        // #93 HitTestMode.Block：与 ThreadPage 保持一致，确保 onClick 触发
-        // 之前误用 Transparent 导致点击穿透到父 List，onClick 不触发
+        .padding({ left: 0, right: 10, top: 6, bottom: 2 })
         .hitTestBehavior(HitTestMode.Block)
         .onClick(() => {
           if (this.onReplyClick) {
@@ -190,30 +259,28 @@ struct SubPostItemView {
           }
         })
 
-        Row() {
-          Image($r('app.media.ic_like'))
-            .width(14)
-            .height(14)
-            .fillColor(this.post.isAgreed ? this.themeState.primary : $r('app.color.text_caption'))
-            // A5 图片优化：本地 SVG 图标
-            .syncLoad(true)
-            .interpolation(ImageInterpolation.Low)
-            // #92 HitTestMode.Transparent：让触控穿透到父 List，避免 fling 期间碰到图片导致触控丢失
+        Row({ space: 4 }) {
+          SymbolGlyph(this.post.isAgreed ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
+            .fontSize(15)
+            .fontColor([this.post.isAgreed ? this.themeState.accentText : $r('app.color.text_caption')])
+            .symbolEffect(new BounceSymbolEffect(EffectScope.WHOLE, EffectDirection.UP), this.agreeTrigger)
             .hitTestBehavior(HitTestMode.Transparent)
           if (this.post.agreeNum > 0) {
-            Text(this.post.agreeNum.toString())
+            Text(formatCount(this.post.agreeNum))
               .fontSize(12)
-              .fontColor(this.post.isAgreed ? this.themeState.primary : $r('app.color.text_caption'))
-              .margin({ left: 3 })
+              .fontWeight(this.post.isAgreed ? FontWeight.Medium : FontWeight.Normal)
+              .fontColor(this.post.isAgreed ? this.themeState.accentText : $r('app.color.text_caption'))
+              .hitTestBehavior(HitTestMode.Transparent)
           }
         }
         .alignItems(VerticalAlign.Center)
         .margin({ left: 'auto' })
-        .padding({ left: 0, right: 8, top: 8, bottom: 8 })
-        // #93 HitTestMode.Block：与 ThreadPage 保持一致，确保 onClick 触发（修复"评论不能点赞"）
-        // 之前误用 Transparent 导致点击穿透到父 List，onClick 不触发
+        .padding({ left: 10, right: 4, top: 6, bottom: 2 })
         .hitTestBehavior(HitTestMode.Block)
         .onClick(() => {
+          if (!this.post.isAgreed) {
+            this.agreeTrigger++;
+          }
           if (this.onAgreeClick) {
             this.onAgreeClick(this.post);
           }
@@ -223,9 +290,10 @@ struct SubPostItemView {
       .margin({ top: 8 })
     }
     .width('100%')
-    .padding(12)
+    .padding(14)
     .backgroundColor($r('app.color.card_background'))
-    .borderRadius(8)
+    .borderRadius(RADIUS_CARD)
+    .border({ width: BORDER_HAIRLINE, color: $r('app.color.divider') })
   }
 }
 
@@ -240,6 +308,10 @@ export struct SubPostsPage {
   @Local tid: number = 0;
   @Local pid: number = 0;
   @Local floor: number = 0;
+  /** 主题帖楼主 uid（用于标记楼中楼内的楼主发言） */
+  @Local threadAuthorUid: number = 0;
+  /** 原楼层数据（可选，供顶部原楼层上下文卡片展示） */
+  @Local parentPost: PostInfo | null = null;
   /** 楼中楼列表数据源（LazyForEach + CommonDataSource，长列表性能优化） */
   subPostsDataSource: CommonDataSource<SubPostInfo> = new CommonDataSource<SubPostInfo>();
   @Local isLoading: boolean = false;
@@ -281,38 +353,56 @@ export struct SubPostsPage {
   }
 
   async aboutToAppear() {
-    // #163 路由迁移：router.getParams() → NavPathStack.getParamByName()
-    // NavPathStack.getParamByName 返回所有同名页面参数数组，取最后一个（栈顶=当前页面）
-    // SDK 返回 Array<unknown>，ArkTS 不支持 unknown，用 as Object[] 断言
+    // 路由参数必须在首次 await 之前同步提取，避免 await 期间栈顶变化导致参数串页
     const paramsStack: Object[] = RouterUtil.getStack().getParamByName(RouterUtil.ROUTE_SUB_POSTS_PAGE) as Object[];
-    // 获取状态栏高度，用于内容区 padding top 避让 titleBar
-    try {
-      this.statusBarHeight = await getStatusBarHeight(this.getUIContext());
-    } catch (err) {
-      Logger.error(TAG, `[SubPostsPage] getStatusBarHeight failed: ${(err as Error).message}`);
-    }
     if (paramsStack && paramsStack.length > 0) {
       const params = paramsStack[paramsStack.length - 1] as SubPostsNavParams;
       if (params) {
-        // #93 修复"参数无效无法加载楼中楼"：
-        // 路由参数跨页面传递时 number 可能被序列化为 string
-        // 用 Number() 转换兼容两种情况，参考 ThreadPage.ets 路由参数处理
         const tidVal: number = Number(params.tid);
         const pidVal: number = Number(params.pid);
         const floorVal: number = Number(params.floor);
+        const authorUidVal: number = Number(params.threadAuthorUid);
         if (!Number.isNaN(tidVal) && tidVal > 0) {
           this.tid = tidVal;
         }
         if (!Number.isNaN(pidVal) && pidVal > 0) {
           this.pid = pidVal;
         }
-        if (!Number.isNaN(floorVal) && floorVal >= 0) {
+        if (!Number.isNaN(floorVal) && floorVal > 0) {
           this.floor = floorVal;
+        }
+        if (!Number.isNaN(authorUidVal) && authorUidVal > 0) {
+          this.threadAuthorUid = authorUidVal;
+        }
+        if (params.parentPost !== undefined && params.parentPost !== null && params.parentPost.pid > 0) {
+          this.parentPost = params.parentPost;
+          if (this.floor <= 0 && params.parentPost.floor > 0) {
+            this.floor = params.parentPost.floor;
+          }
         }
       }
     }
+    // 获取状态栏高度，用于内容区 padding top 避让 titleBar
+    try {
+      this.statusBarHeight = await getStatusBarHeight(this.getUIContext());
+    } catch (err) {
+      Logger.error(TAG, `[SubPostsPage] getStatusBarHeight failed: ${(err as Error).message}`);
+    }
+    if (this.isDestroyed) {
+      return;
+    }
     this.loadSubPosts(true).catch((err: Error) => {
       Logger.error(TAG, `[SubPostsPage] loadSubPosts failed: ${err.message}`);
+    });
+  }
+
+  private getNormalizedFloor(): number {
+    return normalizeFloorNumber(this.floor);
+  }
+
+  private handleLinkClick(link: string): void {
+    handleSafeLinkClick(link, this.getUIContext(), (tid: number, seeLz: boolean) => {
+      RouterUtil.push(RouterUtil.ROUTE_THREAD_PAGE, new ThreadNavParams(tid, seeLz));
     });
   }
 
@@ -512,10 +602,170 @@ export struct SubPostsPage {
       originalPost.createTime = replyTargetSubPost.createTime;
       originalPost.content = replyTargetSubPost.content;
       newTarget.originalPost = originalPost;
+    } else if (this.parentPost !== null && this.parentPost.pid > 0) {
+      newTarget.replyUid = this.parentPost.author.uid;
+      newTarget.replyUserName = this.parentPost.author.name;
+      newTarget.replyUserPortrait = this.parentPost.author.portrait;
+      newTarget.floor = this.parentPost.floor;
+      newTarget.originalPost = this.parentPost;
     }
     // 重新赋值整个 ReplyTarget 实例触发 @Local 刷新
     this.replyTarget = newTarget;
     this.showReplySheet = true;
+  }
+
+  /** 原楼层上下文卡片（放在楼中楼列表顶部，避免进入楼中楼后丢失主楼层语境） */
+  @Builder
+  ParentPostContextCard() {
+    if (this.parentPost !== null && this.parentPost.pid > 0) {
+      Column() {
+        Column() {
+          Row() {
+            Row() {
+              Image(getAvatarImageUrl(this.parentPost.author.avatar, this.imageLoadTypeState.value, this.isWifiState.value))
+                .width(30)
+                .height(30)
+                .borderRadius(15)
+                .objectFit(ImageFit.Cover)
+                .backgroundColor($r('app.color.input_background'))
+                .alt($r('app.media.startIcon'))
+                .border(
+                  this.parentPost.author.uid > 0 && this.parentPost.author.uid === this.threadAuthorUid
+                    ? { width: 1.5, color: this.themeState.accentText }
+                    : { width: 0 }
+                )
+                .syncLoad(false)
+                .interpolation(ImageInterpolation.Low)
+                .hitTestBehavior(HitTestMode.Transparent)
+
+              Column() {
+                Row({ space: 6 }) {
+                  Text(resolveAuthorDisplayName(this.parentPost.author))
+                    .fontSize(13.5)
+                    .fontWeight(600)
+                    .fontColor($r('app.color.text_primary'))
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .constraintSize({ maxWidth: '52%' })
+
+                  AuthorBadgesRow({
+                    isAuthor: this.parentPost.author.uid > 0 && this.parentPost.author.uid === this.threadAuthorUid,
+                    isBawu: this.parentPost.author.isBawu,
+                    level: this.parentPost.author.level,
+                    isHot: false,
+                    themeState: this.themeState
+                  })
+                }
+                .alignItems(VerticalAlign.Center)
+
+                Text(formatRelativeTime(this.parentPost.createTime))
+                  .fontSize(11)
+                  .fontColor($r('app.color.text_caption'))
+                  .margin({ top: 2 })
+              }
+              .alignItems(HorizontalAlign.Start)
+              .margin({ left: 8 })
+              .layoutWeight(1)
+            }
+            .layoutWeight(1)
+            .alignItems(VerticalAlign.Center)
+            .hitTestBehavior(HitTestMode.Block)
+            .onClick(() => {
+              if (this.parentPost !== null) {
+                this.navigateToUserProfile(
+                  this.parentPost.author.portrait,
+                  this.parentPost.author.name,
+                  this.parentPost.author.uid
+                );
+              }
+            })
+
+            Text($r('app.string.subposts_parent_floor_badge'))
+              .fontSize(10)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.themeState.accentText)
+              .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
+              .backgroundColor(this.themeState.badgeBg)
+              .borderRadius(RADIUS_PILL)
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          RichContentText({
+            fragments: this.parentPost.fragments,
+            fallbackText: this.parentPost.content,
+            themeState: this.themeState,
+            fontSize: 14,
+            lineHeight: 21,
+            textColor: $r('app.color.comment_text'),
+            emojiSize: 18,
+            maxLines: 6,
+            onAtClick: (uid: number, name: string) => {
+              this.navigateToUserProfile('', name, uid);
+            },
+            onLinkClick: (link: string) => {
+              this.handleLinkClick(link);
+            }
+          })
+            .margin({ top: 8 })
+        }
+        .width('100%')
+        .padding({ left: 10 })
+        .border({
+          width: { left: 2.5 },
+          color: $r('app.color.comment_accent_bar')
+        })
+      }
+      .width('100%')
+      .padding({ left: 12, right: 14, top: 12, bottom: 12 })
+      .backgroundColor($r('app.color.comment_surface'))
+      .borderRadius(RADIUS_CARD)
+      .border({ width: BORDER_HAIRLINE, color: $r('app.color.comment_surface_border') })
+    }
+  }
+
+  /** 底部常驻快捷回复栏（解决空楼中楼列表无回复入口的问题） */
+  @Builder
+  BottomQuickReplyBar() {
+    if (this.tid > 0 && this.pid > 0) {
+      Row() {
+        Row({ space: 8 }) {
+          SymbolGlyph($r('sys.symbol.ellipsis_message'))
+            .fontSize(16)
+            .fontColor([$r('app.color.text_caption')])
+          Text(
+            this.getNormalizedFloor() > 0
+              ? getResourceString($r('app.string.subposts_reply_floor_placeholder', this.getNormalizedFloor()))
+              : getResourceString($r('app.string.subposts_reply_placeholder'))
+          )
+            .fontSize(14)
+            .fontColor($r('app.color.text_caption'))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+        }
+        .width('100%')
+        .height(40)
+        .padding({ left: 14, right: 14 })
+        .alignItems(VerticalAlign.Center)
+        .backgroundColor($r('app.color.comment_surface'))
+        .borderRadius(RADIUS_PILL)
+        .border({ width: BORDER_HAIRLINE, color: $r('app.color.comment_surface_border') })
+        .hitTestBehavior(HitTestMode.Block)
+        .onClick(() => {
+          this.openReplyBox();
+        })
+      }
+      .width('100%')
+      .padding({
+        left: 14,
+        right: 14,
+        top: 10,
+        bottom: 10 + this.safeBottomState.value
+      })
+      .backgroundColor($r('app.color.card_background'))
+      .border({ width: { top: BORDER_HAIRLINE }, color: $r('app.color.divider') })
+    }
   }
 
   /** 回复框 builder：通过 bindSheet 半模态弹出，ReplyBox 内部管理状态 */
@@ -562,20 +812,52 @@ export struct SubPostsPage {
             .layoutWeight(1)
         } else if (this.subPostsDataSource.totalCount() === 0) {
           Column() {
-            Text($r('app.string.subposts_empty'))
-              .fontSize(14)
-              .fontColor($r('app.color.text_caption'))
-              .textAlign(TextAlign.Center)
+            if (this.parentPost !== null && this.parentPost.pid > 0) {
+              Column() {
+                this.ParentPostContextCard()
+              }
+              .width('100%')
+              .padding({ left: 12, right: 12, top: 8 })
+            }
+            Column({ space: 10 }) {
+              Text($r('app.string.subposts_empty'))
+                .fontSize(14)
+                .fontColor($r('app.color.text_secondary'))
+                .textAlign(TextAlign.Center)
+              Text($r('app.string.comment_write_first'))
+                .fontSize(13)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.themeState.accentText)
+                .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+                .backgroundColor(this.themeState.badgeBg)
+                .borderRadius(RADIUS_PILL)
+                .hitTestBehavior(HitTestMode.Block)
+                .onClick(() => {
+                  this.openReplyBox();
+                })
+            }
+            .width('100%')
+            .layoutWeight(1)
+            .justifyContent(FlexAlign.Center)
+            .alignItems(HorizontalAlign.Center)
           }
           .width('100%')
-          .height('100%')
-          .justifyContent(FlexAlign.Center)
+          .layoutWeight(1)
         } else {
           List({ scroller: this.scroller }) {
+            if (this.parentPost !== null && this.parentPost.pid > 0) {
+              ListItem() {
+                this.ParentPostContextCard()
+              }
+              .margin({ top: 6, bottom: 8 })
+            }
+
             LazyForEach(this.subPostsDataSource, (post: SubPostInfo) => {
               ListItem() {
                 SubPostItemView({
                   post: post,
+                  themeState: this.themeState,
+                  isThreadAuthor: post.author.uid > 0 && post.author.uid === this.threadAuthorUid,
                   imageLoadType: this.imageLoadTypeState.value,
                   isWifi: this.isWifiState.value,
                   onAgreeClick: (p: SubPostInfo) => {
@@ -592,6 +874,9 @@ export struct SubPostsPage {
                   onAtClick: (uid: number, name: string) => {
                     // @碎片只含 uid + 昵称，portrait 传空串（getUserProfile 支持 uid-only 查询）
                     this.navigateToUserProfile('', name, uid);
+                  },
+                  onLinkClick: (link: string) => {
+                    this.handleLinkClick(link);
                   }
                 })
               }
@@ -613,7 +898,8 @@ export struct SubPostsPage {
                 Row() {
                   Text($r('app.string.click_to_load_more'))
                     .fontSize(14)
-                    .fontColor(this.themeState.primary)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.themeState.accentText)
                 }
                 .width('100%')
                 .height(LOAD_MORE_ITEM_HEIGHT)
@@ -650,6 +936,9 @@ export struct SubPostsPage {
             });
           })
         }
+
+        // 底部常驻快捷回复栏
+        this.BottomQuickReplyBar()
       }
       .width('100%')
       .height('100%')
@@ -698,7 +987,9 @@ export struct SubPostsPage {
     .titleBar({
       content: {
         title: {
-          mainTitle: getResourceString($r('app.string.subposts_title', this.floor + 1))
+          mainTitle: this.getNormalizedFloor() > 0
+            ? getResourceString($r('app.string.subposts_title', this.getNormalizedFloor()))
+            : getResourceString($r('app.string.comment_label'))
         }
       },
       style: {

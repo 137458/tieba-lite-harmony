@@ -1,15 +1,17 @@
 import { curves } from '@kit.ArkUI';
 import { ThreadInfo, MediaInfo, SubPostInfo } from '../model/ForumModels';
 import { formatRelativeTime } from '../utils/TimeUtil';
+import { formatCount } from '../utils/FormatUtil';
 import { getMediaImageUrl, getAvatarImageUrl } from '../utils/ImageLoadUtil';
 import { connectTheme, ThemeState } from '../theme/ThemeManager';
 import { RADIUS_SM, RADIUS_CARD, RADIUS_PILL, BORDER_HAIRLINE } from '../theme/DesignTokens';
 import { RouterUtil, ImageViewerNavParams } from '../utils/RouterUtil';
 import { requestCommentPreview } from '../utils/ThreadCommentCache';
+import { SubPostPreviewLine } from './RichContentText';
+import { resolveAuthorDisplayName } from '../utils/CommentRenderUtil';
 
 // 按压/松开动画时长（ms），Down/Up 两侧保持一致
 const CARD_PRESS_ANIM_DURATION_MS: number = 100;
-const SUB_POST_ANONYMOUS_NAME: string = '匿名';
 
 @Preview
 @ReusableV2
@@ -312,48 +314,59 @@ export struct ThreadCard {
         .width('100%')
         .justifyContent(FlexAlign.Center)
         .padding({ top: 4, bottom: 4 })
-      }
+      } else {
+        // 左侧语义导引线 + 富文本高对比度热评预览
+        Column({ space: 6 }) {
+          ForEach(this.previewPosts,
+            (post: SubPostInfo, index: number) => {
+              SubPostPreviewLine({
+                subPost: post,
+                themeState: this.themeState,
+                isThreadAuthor: post.author.uid > 0 && post.author.uid === this.thread.author.uid,
+                maxLines: 3,
+                onLineClick: () => {
+                  if (this.onSubPostClick) {
+                    this.onSubPostClick(post);
+                  }
+                }
+              })
+            }, (post: SubPostInfo, index: number) => `preview_post_${post.spid}_${index}`)
 
-      // 前几楼回复预览（作者名：内容）
-      ForEach(this.previewPosts,
-        (post: SubPostInfo, index: number) => {
-          Text() {
-            Span(post.author.name.length > 0
-              ? post.author.name
-              : (post.author.nickname.length > 0 ? post.author.nickname : SUB_POST_ANONYMOUS_NAME))
-              .fontColor(this.themeState.primary)
-            Span('：' + post.content)
-              .fontColor($r('app.color.text_caption'))
+          // 查看全部回复（replyNum > 0 时显示）
+          if (this.thread.replyNum > 0 && this.previewPosts.length > 0) {
+            Row({ space: 2 }) {
+              Text($r('app.string.view_all_sub_posts', this.thread.replyNum))
+                .fontSize(13)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.themeState.accentText)
+              SymbolGlyph($r('sys.symbol.chevron_right'))
+                .fontSize(12)
+                .fontColor([this.themeState.accentText])
+            }
+            .alignItems(VerticalAlign.Center)
+            .margin({ top: 2 })
+            .hitTestBehavior(HitTestMode.Block)
+            .onClick(() => {
+              if (this.previewPosts.length > 0 && this.onSubPostClick) {
+                this.onSubPostClick(this.previewPosts[0]);
+              }
+            })
           }
-          .fontSize(13)
-          .maxLines(4)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .width('100%')
-          .margin({ top: 4 })
-          .onClick(() => {
-            if (this.onSubPostClick) {
-              this.onSubPostClick(post);
-            }
-          })
-        }, (post: SubPostInfo, index: number) => `preview_post_${post.spid}_${index}`)
-
-      // 查看全部回复（replyNum > 0 时显示）
-      if (this.thread.replyNum > 0 && this.previewPosts.length > 0) {
-        Text($r('app.string.view_all_sub_posts', this.thread.replyNum))
-          .fontSize(13)
-          .fontColor(this.themeState.primary)
-          .margin({ top: 6 })
-          .onClick(() => {
-            if (this.previewPosts.length > 0 && this.onSubPostClick) {
-              this.onSubPostClick(this.previewPosts[0]);
-            }
-          })
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+        .padding({ left: 10 })
+        .border({
+          width: { left: 2.5 },
+          color: $r('app.color.comment_accent_bar')
+        })
       }
     }
     .width('100%')
-    .borderRadius(12)
-    .backgroundColor($r('app.color.input_background'))
-    .padding(12)
+    .borderRadius(RADIUS_SM)
+    .backgroundColor($r('app.color.comment_surface'))
+    .border({ width: BORDER_HAIRLINE, color: $r('app.color.comment_surface_border') })
+    .padding({ left: 10, right: 12, top: 10, bottom: 10 })
     .margin({ top: 10 })
     .hitTestBehavior(HitTestMode.Transparent)
     .onClick(() => {
@@ -388,7 +401,7 @@ export struct ThreadCard {
           })
 
         Column() {
-          Text(this.thread.author.name)
+          Text(resolveAuthorDisplayName(this.thread.author))
             .fontSize(14)
             .fontWeight(600)
             .fontColor($r('app.color.text_primary'))
@@ -499,16 +512,16 @@ export struct ThreadCard {
       // 操作栏：顶部 0.5px 分割线，gap 20，左[赞][踩] 右[评论]
       Row() {
         Row() {
-          // #298 点赞图标：SymbolGlyph 矢量符号（已赞实心 + 主题色），点赞触发 bounce 弹跳动效
+          // #298 点赞图标：SymbolGlyph 矢量符号（已赞实心 + 高对比度主题强调色），点赞触发 bounce 弹跳动效
           SymbolGlyph(this.thread.isAgreed ? $r('sys.symbol.hand_thumbsup_fill') : $r('sys.symbol.hand_thumbsup'))
             .fontSize(18)
-            .fontColor([this.thread.isAgreed ? this.themeState.primary : $r('app.color.text_caption')])
+            .fontColor([this.thread.isAgreed ? this.themeState.accentText : $r('app.color.text_caption')])
             .symbolEffect(new BounceSymbolEffect(EffectScope.WHOLE, EffectDirection.UP), this.agreeTrigger)
             // #92 HitTestMode.Transparent：让触控穿透到父 List
             .hitTestBehavior(HitTestMode.Transparent)
-          Text(this.thread.agreeNum.toString())
+          Text(formatCount(this.thread.agreeNum))
             .fontSize(13)
-            .fontColor(this.thread.isAgreed ? this.themeState.primary : $r('app.color.text_caption'))
+            .fontColor(this.thread.isAgreed ? this.themeState.accentText : $r('app.color.text_caption'))
             .margin({ left: 4 })
         }
         .alignItems(VerticalAlign.Center)

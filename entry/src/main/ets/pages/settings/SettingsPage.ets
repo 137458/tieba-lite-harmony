@@ -373,6 +373,16 @@ export struct SettingsPage {
           ? ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT
           : ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
       appContext.setColorMode(colorModeValue);
+      // 同步更新 ThemeState 深浅色标记，立即刷新评论区自适应可读强调色
+      if (mode === 1) {
+        this.themeState.setDarkMode(true);
+      } else if (mode === 2) {
+        this.themeState.setDarkMode(false);
+      } else {
+        this.themeState.setDarkMode(
+          hostContext.config?.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK
+        );
+      }
       await AppStorageManager.getInstance().setNumber(NumberPrefs.COLOR_MODE.key, mode);
     } catch (err) {
       Logger.error(TAG, `[SettingsPage] setColorMode failed: ${(err as Error).message}`);

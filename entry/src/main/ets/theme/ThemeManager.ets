@@ -9,6 +9,7 @@
 
 import { AppStorageV2 } from '@kit.ArkUI';
 import { Logger } from '../utils/Logger';
+import { ensureAccessibleAccentColor, buildBadgeBackground } from './ColorContrastUtil';
 
 const TAG: string = 'ThemeManager';
 
@@ -124,6 +125,29 @@ export class ThemeState {
   @Trace primary_light: string = '#1F4477E0';
   /** Tab 激活色 */
   @Trace tab_active: string = '#4477E0';
+  /** 当前是否处于深色模式（由 EntryAbilityStage / Index / SettingsPage 同步） */
+  @Trace isDarkMode: boolean = false;
+  /** 经 WCAG AA (>=4.5:1) 校准后的高可读文字强调色（用于评论作者名/@提及/链接/查看回复按钮） */
+  @Trace accentText: string = '#3462C9';
+  /** 基于 accentText 的柔和徽章底色（如"楼主"胶囊背景，自动适配亮/暗模式） */
+  @Trace badgeBg: string = '#1F3462C9';
+
+  /**
+   * 依据当前 primary 与深浅色模式重新计算高可读文字强调色与徽章底色
+   */
+  private refreshAccessibleColors(): void {
+    const accessible: string = ensureAccessibleAccentColor(this.primary, this.isDarkMode);
+    this.accentText = accessible;
+    this.badgeBg = buildBadgeBackground(accessible, this.isDarkMode);
+  }
+
+  /**
+   * 同步深浅色模式状态，自动重算 accentText / badgeBg
+   */
+  setDarkMode(isDark: boolean): void {
+    this.isDarkMode = isDark;
+    this.refreshAccessibleColors();
+  }
 
   /**
    * 切换主题（更新所有 @Trace 字段，触发 UI 刷新）
@@ -135,6 +159,7 @@ export class ThemeState {
     this.primary = config.primary;
     this.primary_light = config.primary_light;
     this.tab_active = config.tab_active;
+    this.refreshAccessibleColors();
   }
 
   /**
@@ -147,6 +172,7 @@ export class ThemeState {
     this.primary = primaryHex;
     this.primary_light = primaryLightHex;
     this.tab_active = primaryHex;
+    this.refreshAccessibleColors();
   }
 }
 

@@ -34,11 +34,55 @@
     },
     {
       "name": "text_secondary",
-      "value": "#996E7280"
+      "value": "#4E5563"
     },
     {
       "name": "text_caption",
-      "value": "#4D9AA0AA"
+      "value": "#6B7280"
+    },
+    {
+      "name": "comment_surface",
+      "value": "#F5F7FA"
+    },
+    {
+      "name": "comment_surface_border",
+      "value": "#E4E8F0"
+    },
+    {
+      "name": "comment_text",
+      "value": "#2C313A"
+    },
+    {
+      "name": "comment_author",
+      "value": "#1F242D"
+    },
+    {
+      "name": "comment_accent_bar",
+      "value": "#C5CFDF"
+    },
+    {
+      "name": "badge_level_bg",
+      "value": "#EDF2FC"
+    },
+    {
+      "name": "badge_level_text",
+      "value": "#3462C9"
+    },
+    {
+      "name": "badge_bawu_bg",
+      "value": "#E7F7EF"
+    },
+    {
+      "name": "badge_bawu_text",
+      "value": "#1E7F4F"
+    },
+    {
+      "name": "badge_hot_bg",
+      "value": "#FFF0EC"
+    },
+    {
+      "name": "badge_hot_text",
+      "value": "#CF4220"
     },
     {
       "name": "divider",

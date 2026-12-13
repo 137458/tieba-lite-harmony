@@ -13,6 +13,7 @@
 import { UIContext } from '@kit.ArkUI';
 import { Logger } from './Logger';
 import { connectForumPageVersion } from '../model/AppStorageV2Models';
+import { PostInfo } from '../model/ForumModels';
 
 const TAG: string = 'RouterUtil';
 
@@ -33,16 +34,27 @@ export class ThreadNavParams {
 
 /**
  * SubPostsPage 路由参数（#163 提取为公共 class）
+ * 新增可选 threadAuthorUid / parentPost，供楼中楼页展示原楼层上下文与楼主标识（完全向后兼容）
  */
 export class SubPostsNavParams {
   tid: number;
   pid: number;
   floor: number;
+  threadAuthorUid: number;
+  parentPost?: PostInfo;
 
-  constructor(tid: number, pid: number, floor: number) {
+  constructor(
+    tid: number,
+    pid: number,
+    floor: number,
+    threadAuthorUid: number = 0,
+    parentPost?: PostInfo
+  ) {
     this.tid = tid;
     this.pid = pid;
     this.floor = floor;
+    this.threadAuthorUid = threadAuthorUid;
+    this.parentPost = parentPost;
   }
 }
 

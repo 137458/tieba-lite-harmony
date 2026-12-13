@@ -36,6 +36,32 @@ import {
   filterRecentForums,
   RECENT_FORUMS_DEFAULT_LIMIT
 } from '../main/ets/utils/RecentForumHistory';
+import {
+  LIGHT_COMMENT_SURFACE_HEX,
+  DARK_COMMENT_SURFACE_HEX,
+  WCAG_AA_MIN_CONTRAST,
+  contrastRatio,
+  ensureAccessibleAccentColor,
+  buildBadgeBackground
+} from '../main/ets/theme/ColorContrastUtil';
+import { inspectSafeLink, isSafeHttpUrl, SafeLinkInfo } from '../main/ets/utils/SafeLinkUtil';
+import {
+  sanitizeCommentText,
+  resolveAuthorDisplayName,
+  normalizeFloorNumber,
+  shouldCollapseLongComment,
+  isHotComment,
+  sortSubPostPreviews,
+  extractCopyableCommentText
+} from '../main/ets/utils/CommentRenderUtil';
+import {
+  saveReplyDraft,
+  loadReplyDraft,
+  clearReplyDraft,
+  clearAllReplyDrafts
+} from '../main/ets/utils/DraftManager';
+import { decodePbPageResTask } from '../main/ets/proto/ProtoDecoderTasks';
+import { UserInfo, SubPostInfo, ContentFragment, ContentFragmentType } from '../main/ets/model/ForumModels';
 
 /**
  * ASCII 字符串转 Uint8Array
@@ -1032,6 +1058,213 @@ export default function localUnitTest() {
       // 4. limit 为 0 时不截断
       const unlimited: RecentForumItem[] = filterRecentForums(manyItems, new Set<string>(), false, 0);
       expect(unlimited.length).assertEqual(5);
+    });
+  });
+
+  /**
+   * ColorContrastUtil WCAG 2.1 对比度与自适应可读强调色测试
+   * 确保所有内置主题色及极端动态取色（纯黑/纯白/嫩粉/亮黄）在亮/暗评论底色上均达到 WCAG AA (>= 4.5:1)
+   */
+  describe('ColorContrastUtil', () => {
+    it('ensureAccessibleAccentColor_meetsWcagAA_acrossAllThemesAndExtremes', 0, () => {
+      const samplePrimaries: string[] = [
+        '#1A3353', // THEME_TIEBA
+        '#4E7BF6', // THEME_BLUE
+        '#000000', // THEME_BLACK
+        '#FF9A9E', // THEME_PINK
+        '#E53935', // THEME_RED
+        '#673AB7', // THEME_PURPLE
+        '#FFFFFF', // 极端浅色动态取色
+        '#FFFF00', // 极端荧光黄
+        '#777777', // 中性灰
+        'invalid'  // 非法格式兜底
+      ];
+      for (let i: number = 0; i < samplePrimaries.length; i++) {
+        const lightAccent: string = ensureAccessibleAccentColor(samplePrimaries[i], false);
+        const darkAccent: string = ensureAccessibleAccentColor(samplePrimaries[i], true);
+        expect(contrastRatio(lightAccent, LIGHT_COMMENT_SURFACE_HEX) >= WCAG_AA_MIN_CONTRAST).assertTrue();
+        expect(contrastRatio(darkAccent, DARK_COMMENT_SURFACE_HEX) >= WCAG_AA_MIN_CONTRAST).assertTrue();
+      }
+    });
+
+    it('buildBadgeBackground_formatsValidAlphaPrefix', 0, () => {
+      expect(buildBadgeBackground('#4E7BF6', false)).assertEqual('#1F4E7BF6');
+      expect(buildBadgeBackground('#4E7BF6', true)).assertEqual('#334E7BF6');
+      expect(buildBadgeBackground('bad', false)).assertEqual('#1F3462C9');
+      expect(buildBadgeBackground('bad', true)).assertEqual('#337EA9F4');
+    });
+  });
+
+  /**
+   * SafeLinkUtil 评论区超链接协议白名单与钓鱼防御测试
+   */
+  describe('SafeLinkUtil', () => {
+    it('acceptsValidHttpAndRecognizesInternalTiebaThreads', 0, () => {
+      const ext: SafeLinkInfo = inspectSafeLink('https://Example.COM/path?a=1#top');
+      expect(ext.isValid).assertTrue();
+      expect(ext.host).assertEqual('example.com');
+      expect(ext.internalThreadId).assertEqual(0);
+
+      const internal: SafeLinkInfo = inspectSafeLink('https://tieba.baidu.com/p/9876543210?see_lz=1');
+      expect(internal.isValid).assertTrue();
+      expect(internal.host).assertEqual('tieba.baidu.com');
+      expect(internal.internalThreadId).assertEqual(9876543210);
+      expect(internal.seeLz).assertTrue();
+    });
+
+    it('rejectsDangerousSchemesPhishingUserinfoAndMalformedUrls', 0, () => {
+      expect(isSafeHttpUrl('javascript:alert(1)')).assertFalse();
+      expect(isSafeHttpUrl('file:///etc/passwd')).assertFalse();
+      expect(isSafeHttpUrl('data:text/html,<script>alert(1)</script>')).assertFalse();
+      expect(isSafeHttpUrl('tel:10086')).assertFalse();
+      expect(isSafeHttpUrl('https://tieba.baidu.com@evil.example/p/1')).assertFalse();
+      expect(isSafeHttpUrl('https://example.com/a\nb')).assertFalse();
+      expect(isSafeHttpUrl('https://example.com:99999/test')).assertFalse();
+      expect(isSafeHttpUrl('')).assertFalse();
+    });
+  });
+
+  /**
+   * CommentRenderUtil 评论区文本净化、楼层规范化、长评折叠与热评判定测试
+   */
+  describe('CommentRenderUtil', () => {
+    it('sanitizeCommentText_stripsBidiControlAndCompressesNewlines', 0, () => {
+      const dirty: string = 'hello\u202Eworld\u0000\r\n\r\n\r\n\r\n\r\nend';
+      expect(sanitizeCommentText(dirty)).assertEqual('helloworld\n\n\nend');
+    });
+
+    it('resolveAuthorDisplayName_prefersNicknameOverNameWithFallback', 0, () => {
+      const u1: UserInfo = new UserInfo();
+      u1.name = 'raw_name';
+      u1.nickname = '显示昵称';
+      expect(resolveAuthorDisplayName(u1)).assertEqual('显示昵称');
+
+      const u2: UserInfo = new UserInfo();
+      u2.name = 'raw_only';
+      expect(resolveAuthorDisplayName(u2)).assertEqual('raw_only');
+
+      expect(resolveAuthorDisplayName(new UserInfo())).assertEqual('匿名');
+      expect(resolveAuthorDisplayName(undefined)).assertEqual('匿名');
+    });
+
+    it('normalizeFloorNumber_preservesPositiveIntegersOnly', 0, () => {
+      expect(normalizeFloorNumber(2)).assertEqual(2);
+      expect(normalizeFloorNumber(0)).assertEqual(0);
+      expect(normalizeFloorNumber(-3)).assertEqual(0);
+      expect(normalizeFloorNumber(Number.NaN)).assertEqual(0);
+    });
+
+    it('shouldCollapseLongComment_and_isHotComment', 0, () => {
+      expect(shouldCollapseLongComment('短评论')).assertFalse();
+      expect(shouldCollapseLongComment('a'.repeat(270))).assertTrue();
+      expect(shouldCollapseLongComment('1\n2\n3\n4\n5\n6\n7\n8')).assertTrue();
+
+      expect(isHotComment(9, 0)).assertFalse();
+      expect(isHotComment(10, 0)).assertTrue();
+      expect(isHotComment(12, 6)).assertFalse();
+      expect(isHotComment(20, 5)).assertTrue();
+    });
+
+    it('sortSubPostPreviews_sortsChronologicallyAndCapsCount', 0, () => {
+      const s1: SubPostInfo = new SubPostInfo();
+      s1.spid = 10;
+      s1.createTime = 300;
+      const s2: SubPostInfo = new SubPostInfo();
+      s2.spid = 20;
+      s2.createTime = 100;
+      const s3: SubPostInfo = new SubPostInfo();
+      s3.spid = 30;
+      s3.createTime = 200;
+      const sorted: SubPostInfo[] = sortSubPostPreviews([s1, s2, s3], 2);
+      expect(sorted.length).assertEqual(2);
+      expect(sorted[0].spid).assertEqual(20);
+      expect(sorted[1].spid).assertEqual(30);
+    });
+
+    it('extractCopyableCommentText_joinsTextAtLinkAndEmoji', 0, () => {
+      const f1: ContentFragment = new ContentFragment();
+      f1.type = ContentFragmentType.TEXT;
+      f1.text = '看看 ';
+      const f2: ContentFragment = new ContentFragment();
+      f2.type = ContentFragmentType.LINK;
+      f2.text = '链接';
+      f2.link = 'https://example.com';
+      const f3: ContentFragment = new ContentFragment();
+      f3.type = ContentFragmentType.EMOJI;
+      f3.emojiDesc = '滑稽';
+      expect(extractCopyableCommentText([f1, f2, f3], '')).assertEqual('看看 https://example.com[滑稽]');
+    });
+  });
+
+  /**
+   * EmoticonManager 安全白名单回归测试（防路径遍历与 URL 注入）
+   */
+  describe('EmoticonManagerSecurity', () => {
+    it('rejectsPathTraversalAndInjectionPayloads', 0, () => {
+      expect(EmoticonManager.isSafeEmoticonId('image_emoticon25')).assertTrue();
+      expect(EmoticonManager.isSafeEmoticonId('../evil')).assertFalse();
+      expect(EmoticonManager.isSafeEmoticonId('a?x=1')).assertFalse();
+      expect(EmoticonManager.getEmoticonUrl('../../secret')).assertEqual('');
+      expect(EmoticonManager.getEmoticonUrl('evil#frag')).assertEqual('');
+    });
+  });
+
+  /**
+   * DraftManager 评论回复草稿按目标隔离与 LRU 清理测试
+   */
+  describe('ReplyDraftStore', () => {
+    it('isolatesDraftsByTargetAndClearsOnBlankOrExplicitClear', 0, () => {
+      clearAllReplyDrafts();
+      saveReplyDraft(100, 0, 0, '主帖回复草稿');
+      saveReplyDraft(100, 200, 0, '二楼回复草稿');
+      saveReplyDraft(100, 200, 300, '楼中楼回复草稿');
+
+      expect(loadReplyDraft(100, 0, 0)).assertEqual('主帖回复草稿');
+      expect(loadReplyDraft(100, 200, 0)).assertEqual('二楼回复草稿');
+      expect(loadReplyDraft(100, 200, 300)).assertEqual('楼中楼回复草稿');
+
+      // 空白保存视作清空
+      saveReplyDraft(100, 200, 0, '   \n  ');
+      expect(loadReplyDraft(100, 200, 0)).assertEqual('');
+
+      // 显式清空仅影响对应目标
+      clearReplyDraft(100, 0, 0);
+      expect(loadReplyDraft(100, 0, 0)).assertEqual('');
+      expect(loadReplyDraft(100, 200, 300)).assertEqual('楼中楼回复草稿');
+      clearAllReplyDrafts();
+    });
+  });
+
+  /**
+   * ProtoDecoderTasks 生产路径 TaskPool 解码回归测试
+   * 验证 field 1 tid 向下传递至 post 以及 thread/post 的 has_agree 正确解析
+   */
+  describe('ProtoDecoderTasksPbPageRegression', () => {
+    it('decodePbPageResTask_parsesField1TidAndHasAgree', 0, () => {
+      const threadWriter: ProtoWriter = new ProtoWriter();
+      threadWriter.writeInt32(1, 55667788);
+      threadWriter.writeMessage(126, buildAgreeBytes(88, 1));
+
+      const postWriter: ProtoWriter = new ProtoWriter();
+      postWriter.writeInt32(1, 998877);
+      postWriter.writeInt32(13, 2);
+      postWriter.writeMessage(37, buildAgreeBytes(15, 1));
+
+      const dataWriter: ProtoWriter = new ProtoWriter();
+      dataWriter.writeMessage(8, threadWriter.finish());
+      dataWriter.writeMessage(6, postWriter.finish());
+      const rootWriter: ProtoWriter = new ProtoWriter();
+      rootWriter.writeMessage(2, dataWriter.finish());
+
+      const decoded = decodePbPageResTask(rootWriter.finish());
+      expect(decoded.thread.tid).assertEqual(55667788);
+      expect(decoded.thread.agreeNum).assertEqual(88);
+      expect(decoded.thread.isAgreed).assertTrue();
+      expect(decoded.postsList.length).assertEqual(1);
+      expect(decoded.postsList[0].tid).assertEqual(55667788);
+      expect(decoded.postsList[0].pid).assertEqual(998877);
+      expect(decoded.postsList[0].agreeNum).assertEqual(15);
+      expect(decoded.postsList[0].isAgreed).assertTrue();
     });
   });
 }

@@ -1,4 +1,4 @@
-import { common } from '@kit.AbilityKit';
+import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { HdsNavigation } from '@kit.UIDesignKit';
 import { TiebaAPI } from '../api/TiebaAPI';
 import { AppStorageManager } from '../data/AppStorage';
@@ -42,6 +42,10 @@ struct Index {
     // #195 路由清理：router.back() → UIAbilityContext.terminateSelf()
     // （RouterUtil.back() 基于 NavPathStack.pop()，栈空时不退出应用）
     const abilityContext: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    // 在 UI 上下文同步初始深浅色状态，保证 ThemeState.accentText/badgeBg 首帧即为正确对比度色值
+    this.themeState.setDarkMode(
+      abilityContext.config?.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK
+    );
     this.pathStack.setInterception({
       willShow: (from: NavDestinationContext | 'navBar', to: NavDestinationContext | 'navBar',
         operation: NavigationOperation, animated: boolean) => {

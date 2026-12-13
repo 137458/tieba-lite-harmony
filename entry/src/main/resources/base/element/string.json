@@ -1687,6 +1687,146 @@
     {
       "name": "collapse",
       "value": "收起"
+    },
+    {
+      "name": "link_unsafe_blocked",
+      "value": "已拦截不安全或无效链接"
+    },
+    {
+      "name": "link_open_confirm_title",
+      "value": "打开外部链接"
+    },
+    {
+      "name": "link_open_confirm_message",
+      "value": "即将使用系统浏览器访问 %1$s\n%2$s"
+    },
+    {
+      "name": "link_action_open",
+      "value": "打开链接"
+    },
+    {
+      "name": "link_action_copy",
+      "value": "复制链接"
+    },
+    {
+      "name": "copied_to_clipboard",
+      "value": "已复制到剪贴板"
+    },
+    {
+      "name": "copy_failed",
+      "value": "复制失败"
+    },
+    {
+      "name": "bawu_label",
+      "value": "吧务"
+    },
+    {
+      "name": "hot_comment_label",
+      "value": "热评"
+    },
+    {
+      "name": "comment_section_title",
+      "value": "全部评论"
+    },
+    {
+      "name": "comment_section_count",
+      "value": "全部评论 %s"
+    },
+    {
+      "name": "comment_empty_title",
+      "value": "还没有评论"
+    },
+    {
+      "name": "comment_empty_desc",
+      "value": "抢个沙发，说说你的看法"
+    },
+    {
+      "name": "comment_empty_only_author",
+      "value": "楼主暂未发表更多回复"
+    },
+    {
+      "name": "comment_empty_filter_author",
+      "value": "该作者在当前已加载楼层暂无更多回复"
+    },
+    {
+      "name": "comment_write_first",
+      "value": "抢沙发"
+    },
+    {
+      "name": "comment_action_reply",
+      "value": "回复此楼"
+    },
+    {
+      "name": "comment_action_copy",
+      "value": "复制内容"
+    },
+    {
+      "name": "comment_action_copy_link",
+      "value": "复制帖子链接"
+    },
+    {
+      "name": "comment_action_only_this_author",
+      "value": "只看 TA"
+    },
+    {
+      "name": "comment_action_show_all_authors",
+      "value": "查看全部作者"
+    },
+    {
+      "name": "comment_action_collapse",
+      "value": "折叠此楼"
+    },
+    {
+      "name": "comment_action_expand",
+      "value": "展开此楼"
+    },
+    {
+      "name": "comment_collapsed_hint",
+      "value": "已折叠 · 点击展开"
+    },
+    {
+      "name": "comment_expand_full",
+      "value": "展开全文"
+    },
+    {
+      "name": "comment_collapse_full",
+      "value": "收起"
+    },
+    {
+      "name": "comment_filtering_author",
+      "value": "仅看 %s"
+    },
+    {
+      "name": "comment_clear_filter",
+      "value": "取消筛选"
+    },
+    {
+      "name": "comment_exit_immersive",
+      "value": "退出沉浸"
+    },
+    {
+      "name": "comment_back_to_top",
+      "value": "回顶"
+    },
+    {
+      "name": "subposts_reply_floor_placeholder",
+      "value": "回复第 %d 楼..."
+    },
+    {
+      "name": "subposts_reply_placeholder",
+      "value": "写一条楼中楼回复..."
+    },
+    {
+      "name": "subposts_parent_floor_badge",
+      "value": "原楼层"
+    },
+    {
+      "name": "reply_draft_restored",
+      "value": "已恢复未发送的草稿"
+    },
+    {
+      "name": "reply_clear_content",
+      "value": "清空"
     }
   ]
 }
