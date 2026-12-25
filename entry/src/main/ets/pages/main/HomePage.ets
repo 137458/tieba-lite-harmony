@@ -4,8 +4,8 @@
 // 点击吧项跳转 ForumPage 查看该吧帖子
 // #194 HdsNavDestination titleBar 沉浸光感材质（GRADIENT_BLUR + ADAPTIVE）+ bindToScrollable 联动滚动模糊
 
-import { HdsNavDestination, ScrollEffectType, hdsMaterial } from '@kit.UIDesignKit';
-import { TiebaAPI } from '../../api/TiebaAPI';
+import { HdsNavDestination, ScrollEffectType } from '@kit.UIDesignKit';
+import { TiebaAPI, SignAllProgress } from '../../api/TiebaAPI';
 import { SelfFollowForum } from '../../model/ForumModels';
 import { LoginState, connectLogin, ImageLoadTypeState, IsWifiState, ForumsNeedRefreshState, HomeListModeState, MaterialLevelState, connectImageLoadType, connectIsWifi, connectForumsNeedRefresh, connectHomeListMode, connectMaterialLevel, HOME_LIST_MODE_SINGLE, HOME_LIST_MODE_DOUBLE_FULL, HOME_LIST_MODE_DOUBLE_COMPACT, RecentForumsState, MainTabRefreshState, connectRecentForums, connectMainTabRefresh, FilterRecentFollowedState, connectFilterRecentFollowed, ExpandRecentForumsState, connectExpandRecentForums } from '../../model/AppStorageV2Models';
 import { MATERIAL_TYPE_IMMERSIVE, resolveMaterialLevel } from '../../theme/MaterialUtil';
@@ -72,6 +72,12 @@ export struct HomePage {
   // 签到中的吧 fname（用于按钮 loading 态防抖，避免连点），对齐 FollowForumsPage 实现
   @Local signingForumName: string = '';
   @Local isSigningAllForums: boolean = false;
+  @Local signAllTotal: number = 0;
+  @Local signAllCompleted: number = 0;
+  @Local signAllCurrentName: string = '';
+  @Local signAllDoneBanner: string = '';
+  private signAllDoneTimer: number = -1;
+  private isDestroyed: boolean = false;
   // 吧列表排序方式：true=按等级降序（默认），false=按吧名字母序
   @Local forumSortByLevel: boolean = true;
   // 关注吧变更标记：ForumPage 关注/取消关注成功后写入 AppStorageV2 触发本页自动刷新
@@ -141,6 +147,11 @@ export struct HomePage {
   }
 
   aboutToDisappear(): void {
+    this.isDestroyed = true;
+    if (this.signAllDoneTimer >= 0) {
+      clearTimeout(this.signAllDoneTimer);
+      this.signAllDoneTimer = -1;
+    }
     // #203 清理 ViewModel 持有的 DataSource 引用，防止 ViewModel 被全局缓存时引用泄漏
     this.viewModel.setDataSource(null);
   }
@@ -407,9 +418,9 @@ export struct HomePage {
     VibratorUtil.heavy();
     try {
       await TiebaAPI.signForum(forum.fname, forum.fid);
-      // 签到成功：直接修改原实例的 isSigned 字段并通知刷新
+      // 签到成功：直接修改原实例的 isSigned 字段并精准通知对应索引刷新
       forum.isSigned = true;
-      this.dataSource.notifyDataReload();
+      this.markForumsSigned([forum.fid]);
       this.showToast(getResourceString($r('app.string.sign_success')));
     } catch (err) {
       const msg: string = (err as Error).message || getResourceString($r('app.string.sign_failed'));
@@ -477,6 +488,38 @@ export struct HomePage {
     this.showToast(tip);
   }
 
+  /**
+   * 将指定 fid 列表在当前数据源中即时标记为已签到并精准通知 LazyForEach 局部刷新，
+   * 无需整表重建或等待用户手动下拉刷新。
+   */
+  private markForumsSigned(fids: number[]): void {
+    if (fids.length === 0) {
+      return;
+    }
+    const signedFidSet: Set<number> = new Set<number>(fids);
+    const allForums: SelfFollowForum[] = this.dataSource.getAllData();
+    for (let i: number = 0; i < allForums.length; i++) {
+      if (signedFidSet.has(allForums[i].fid) && !allForums[i].isSigned) {
+        allForums[i].isSigned = true;
+        this.dataSource.notifyDataChange(i);
+      }
+    }
+  }
+
+  private scheduleClearSignAllDoneBanner(): void {
+    if (this.signAllDoneTimer >= 0) {
+      clearTimeout(this.signAllDoneTimer);
+    }
+    this.signAllDoneTimer = setTimeout(() => {
+      this.signAllDoneTimer = -1;
+      if (!this.isDestroyed) {
+        this.getUIContext()?.animateTo({ duration: 220, curve: Curve.EaseOut }, () => {
+          this.signAllDoneBanner = '';
+        });
+      }
+    }, 2600);
+  }
+
   async signAllForums(): Promise<void> {
     if (!this.loginState.value) {
       this.showToast(getResourceString($r('app.string.home_login_required')));
@@ -485,36 +528,124 @@ export struct HomePage {
     if (this.isSigningAllForums) {
       return;
     }
+    if (this.signAllDoneTimer >= 0) {
+      clearTimeout(this.signAllDoneTimer);
+      this.signAllDoneTimer = -1;
+    }
+    this.signAllDoneBanner = '';
+    this.signAllTotal = 0;
+    this.signAllCompleted = 0;
+    this.signAllCurrentName = '';
     this.isSigningAllForums = true;
     VibratorUtil.heavy();
     try {
-      const result = await TiebaAPI.signAllFollowForums();
-      if (result.totalCount === 0) {
-        this.showToast(getResourceString($r('app.string.sign_all_already_complete')));
+      const result = await TiebaAPI.signAllFollowForums((progress: SignAllProgress) => {
+        if (this.isDestroyed) {
+          return;
+        }
+        // 逐批/逐吧实时同步已签到状态，UI 立即可见变化
+        this.markForumsSigned(progress.newlySignedFids);
+        this.signAllTotal = progress.totalCount;
+        this.signAllCompleted = progress.completedCount;
+        this.signAllCurrentName = progress.currentForumName;
+      });
+      if (this.isDestroyed) {
         return;
       }
-      let message: string = getResourceString($r('app.string.sign_all_complete', result.signedCount.toString(),
-        result.totalCount.toString()));
-      if (result.failedCount > 0) {
+      // 兜底同步服务端所有已签到吧（含原本已签与本次新签），确保无需手动刷新
+      const allSignedFids: number[] = result.alreadySignedFids.concat(result.signedFids);
+      this.markForumsSigned(allSignedFids);
+
+      let message: string = '';
+      if (result.totalCount === 0) {
+        message = getResourceString($r('app.string.sign_all_already_complete'));
+      } else if (result.failedCount > 0) {
         message = getResourceString($r('app.string.sign_all_partial', result.signedCount.toString(),
           result.totalCount.toString(), result.failedCount.toString()));
+      } else {
+        message = getResourceString($r('app.string.sign_all_complete', result.signedCount.toString(),
+          result.totalCount.toString()));
       }
+      this.signAllDoneBanner = message;
+      this.scheduleClearSignAllDoneBanner();
       this.showToast(message);
-      if (result.signedCount > 0) {
-        // 同步修改本地已关注列表中实际成功签到的贴吧状态，避免依赖服务端尚未失效的旧缓存
-        const signedFidSet: Set<number> = new Set<number>(result.signedFids);
-        const allForums: SelfFollowForum[] = this.dataSource.getAllData();
-        for (let i = 0; i < allForums.length; i++) {
-          if (signedFidSet.has(allForums[i].fid)) {
-            allForums[i].isSigned = true;
-          }
-        }
-        this.dataSource.notifyDataReload();
-      }
     } catch (err) {
-      this.showToast(getResourceString($r('app.string.sign_all_failed', (err as Error).message)));
+      if (!this.isDestroyed) {
+        this.showToast(getResourceString($r('app.string.sign_all_failed', (err as Error).message)));
+      }
     } finally {
-      this.isSigningAllForums = false;
+      if (!this.isDestroyed) {
+        this.isSigningAllForums = false;
+      }
+    }
+  }
+
+  /** 一键签到顶部实时进度/完成提示横幅 */
+  @Builder
+  SignAllStatusBanner() {
+    if (this.isSigningAllForums) {
+      Column({ space: 6 }) {
+        Row({ space: 8 }) {
+          LoadingProgress()
+            .width(16)
+            .height(16)
+            .color(this.themeState.accentText)
+          Text(
+            this.signAllTotal > 0
+              ? (this.signAllCurrentName.length > 0
+                ? getResourceString($r('app.string.sign_all_progress_with_name',
+                  this.signAllCompleted, this.signAllTotal, this.signAllCurrentName))
+                : getResourceString($r('app.string.sign_all_progress',
+                  this.signAllCompleted, this.signAllTotal)))
+              : getResourceString($r('app.string.sign_all_starting'))
+          )
+            .fontSize(13)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.text_primary'))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        if (this.signAllTotal > 0) {
+          Progress({
+            value: this.signAllCompleted,
+            total: Math.max(1, this.signAllTotal),
+            type: ProgressType.Linear
+          })
+            .width('100%')
+            .height(3)
+            .color(this.themeState.accentText)
+            .backgroundColor($r('app.color.comment_surface_border'))
+        }
+      }
+      .width('100%')
+      .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+      .backgroundColor($r('app.color.comment_surface'))
+      .borderRadius(RADIUS_CARD)
+      .border({ width: BORDER_HAIRLINE, color: $r('app.color.comment_surface_border') })
+      .transition(TransitionEffect.OPACITY.animation({ duration: 180, curve: Curve.EaseOut }))
+    } else if (this.signAllDoneBanner.length > 0) {
+      Row({ space: 8 }) {
+        SymbolGlyph($r('sys.symbol.checkmark_circle_fill'))
+          .fontSize(16)
+          .fontColor([$r('app.color.success')])
+        Text(this.signAllDoneBanner)
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.success'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+      }
+      .width('100%')
+      .padding({ left: 14, right: 14, top: 9, bottom: 9 })
+      .backgroundColor($r('app.color.success_light'))
+      .borderRadius(RADIUS_CARD)
+      .alignItems(VerticalAlign.Center)
+      .transition(TransitionEffect.OPACITY.animation({ duration: 180, curve: Curve.EaseOut }))
     }
   }
 
@@ -564,6 +695,15 @@ export struct HomePage {
           EmptyView({ message: $r('app.string.follow_forums_empty') })
             .layoutWeight(1)
         } else {
+          // 一键签到顶部实时进度/结果条（放在 Refresh 外层，不随列表滚动丢失视觉反馈）
+          if (this.isSigningAllForums || this.signAllDoneBanner.length > 0) {
+            Column() {
+              this.SignAllStatusBanner()
+            }
+            .width('100%')
+            .padding({ left: 16, right: 16, top: 6, bottom: 4 })
+          }
+
           // #194 混合式：外层 Column padding top 避让 titleBar，Refresh clip(false) 让内容穿透
           Refresh({ refreshing: $$this.isRefreshing }) {
             if (this.homeListModeState.value === HOME_LIST_MODE_DOUBLE_FULL) {
@@ -582,9 +722,11 @@ export struct HomePage {
                   GridItem() {
                     ForumItem({
                       forum: forum,
+                      themeState: this.themeState,
                       imageLoadType: this.imageLoadTypeState.value,
                       isWifi: this.isWifiState.value,
                       signingForumName: this.signingForumName,
+                      isSigningAll: this.isSigningAllForums,
                       listMode: HOME_LIST_MODE_DOUBLE_FULL,
                       onSignClick: (f: SelfFollowForum) => {
                         this.handleSignForum(f).catch((err: Error) => {
@@ -594,7 +736,7 @@ export struct HomePage {
                       onItemClick: (fname: string) => this.navigateToForum(fname)
                     })
                   }
-                }, (forum: SelfFollowForum, index: number) => `${forum.fid}_${forum.isSigned ? 1 : 0}`)
+                }, (forum: SelfFollowForum) => `${forum.fid}`)
 
                 if (this.isLoading && this.forumCount > 0) {
                   GridItem() {
@@ -619,9 +761,7 @@ export struct HomePage {
               .backgroundColor($r('app.color.page_background'))
               .onReachEnd(() => this.onReachEnd())
             } else if (this.homeListModeState.value === HOME_LIST_MODE_DOUBLE_COMPACT) {
-              // #234 双列精简模式：Grid + 紧凑卡片（仅显示 Lv 标签 + 吧名）
-              // 视觉对齐贴吧 Android 原版"两列小卡片"风格，去掉头像和签到按钮
-              // 卡片更紧凑：仅 12vp padding，Lv 标签与吧名上下排列，无头像无签到
+              // #234 双列精简模式：Grid + 紧凑卡片（仅显示 Lv 标签 + 吧名 + 已签到角标）
               Grid(this.scroller) {
                 if (this.recentForumsState.value && this.recentForums.length > 0) {
                   GridItem() {
@@ -634,9 +774,11 @@ export struct HomePage {
                   GridItem() {
                     ForumItem({
                       forum: forum,
+                      themeState: this.themeState,
                       imageLoadType: this.imageLoadTypeState.value,
                       isWifi: this.isWifiState.value,
                       signingForumName: this.signingForumName,
+                      isSigningAll: this.isSigningAllForums,
                       listMode: HOME_LIST_MODE_DOUBLE_COMPACT,
                       onSignClick: (f: SelfFollowForum) => {
                         this.handleSignForum(f).catch((err: Error) => {
@@ -646,7 +788,7 @@ export struct HomePage {
                       onItemClick: (fname: string) => this.navigateToForum(fname)
                     })
                   }
-                }, (forum: SelfFollowForum, index: number) => `${forum.fid}_${forum.isSigned ? 1 : 0}`)
+                }, (forum: SelfFollowForum) => `${forum.fid}`)
 
                 if (this.isLoading && this.forumCount > 0) {
                   GridItem() {
@@ -680,9 +822,11 @@ export struct HomePage {
                     // #138 改用独立子组件 + @Param，签到状态变化时精准触发 UI 更新
                     ForumItem({
                       forum: forum,
+                      themeState: this.themeState,
                       imageLoadType: this.imageLoadTypeState.value,
                       isWifi: this.isWifiState.value,
                       signingForumName: this.signingForumName,
+                      isSigningAll: this.isSigningAllForums,
                       listMode: HOME_LIST_MODE_SINGLE,
                       onSignClick: (f: SelfFollowForum) => {
                         this.handleSignForum(f).catch((err: Error) => {
@@ -692,7 +836,7 @@ export struct HomePage {
                       onItemClick: (fname: string) => this.navigateToForum(fname)
                     })
                   }
-                }, (forum: SelfFollowForum, index: number) => `${forum.fid}_${forum.isSigned ? 1 : 0}`)
+                }, (forum: SelfFollowForum) => `${forum.fid}`)
 
                 if (this.isLoading && this.forumCount > 0) {
                   ListItem() {
@@ -983,19 +1127,20 @@ export struct HomePage {
 @ComponentV2
 struct ForumItem {
   @Require @Param forum: SelfFollowForum;
+  @Require @Param themeState: ThemeState;
   // 图片加载策略（#81）通过 @Param 从父组件传入，避免子组件直接访问 AppStorageV2
   @Param imageLoadType: number = 0;
   @Param isWifi: boolean = false;
   // 签到中的吧 fname（用于按钮 loading 态防抖）
   @Param signingForumName: string = '';
+  // 是否正在执行一键签到（未签卡片呈现简洁「签到中」反馈）
+  @Param isSigningAll: boolean = false;
   // #234 列表模式：0=单列横向布局 / 1=双列完整纵向布局 / 2=双列精简纵向布局
-  // 替代旧 isDualColumn: boolean 参数，3档枚举更直观
   @Param listMode: number = 0;
   // 签到回调（父组件处理 API 调用 + 状态更新）
   @Event onSignClick: (forum: SelfFollowForum) => void = () => {};
   // 点击跳转吧页回调
   @Event onItemClick: (fname: string) => void = () => {};
-  @Local themeState: ThemeState = connectTheme();
 
   build() {
     if (this.listMode === HOME_LIST_MODE_DOUBLE_FULL) {
@@ -1046,10 +1191,11 @@ struct ForumItem {
         Text(`Lv.${this.forum.level}`)
           .fontSize(11)
           .fontWeight(FontWeight.Medium)
-          .fontColor(this.themeState.primary)
-          .backgroundColor(this.themeState.primary_light)
+          .fontColor(this.themeState.accentText)
+          .backgroundColor(this.themeState.badgeBg)
           .padding({ left: 7, right: 7, top: 1, bottom: 1 })
           .borderRadius(RADIUS_PILL)
+          .maxLines(1)
           .margin({ top: 6 })
 
         // 签到按钮 / 已签到 pill
@@ -1060,17 +1206,21 @@ struct ForumItem {
             .fontColor($r('app.color.success'))
             .backgroundColor($r('app.color.success_light'))
             .borderRadius(RADIUS_PILL)
-            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+            .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+            .maxLines(1)
             .margin({ top: 8 })
             .hitTestBehavior(HitTestMode.Transparent)
         } else {
-          Text(this.signingForumName === this.forum.fname ? $r('app.string.loading') : $r('app.string.forum_sign'))
+          Text((this.isSigningAll || this.signingForumName === this.forum.fname)
+            ? $r('app.string.forum_signing_short')
+            : $r('app.string.forum_sign'))
             .fontSize(12)
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.themeState.primary)
-            .backgroundColor(this.themeState.primary_light)
+            .fontColor(this.themeState.accentText)
+            .backgroundColor(this.themeState.badgeBg)
             .borderRadius(RADIUS_PILL)
             .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+            .maxLines(1)
             .margin({ top: 8 })
             .hitTestBehavior(HitTestMode.Block)
             .onClick(() => {
@@ -1086,18 +1236,35 @@ struct ForumItem {
       .border({ width: BORDER_HAIRLINE, color: $r('app.color.divider') })
       .onClick(() => this.onItemClick(this.forum.fname))
     } else if (this.listMode === HOME_LIST_MODE_DOUBLE_COMPACT) {
-      // #234 双列精简模式：纵向紧凑布局（Lv 标签在上 + 吧名在下）+ 独立圆角卡片
-      // 对齐用户需求"只显示吧等级以及吧名称的双列模式"，去掉头像、签到按钮和 meta 行
-      // 卡片高度约 64vp（Lv 标签 18vp + 间距 6vp + 吧名 18vp + 上下 padding 11vp*2）
+      // #234 双列精简模式：纵向紧凑布局（Lv 标签 + 已签角标在上，吧名在下）+ 独立圆角卡片
       Column() {
-        // Lv 标签（顶部，左对齐）
-        Text(`Lv.${this.forum.level}`)
-          .fontSize(11)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.themeState.primary)
-          .backgroundColor(this.themeState.primary_light)
-          .padding({ left: 7, right: 7, top: 1, bottom: 1 })
-          .borderRadius(RADIUS_PILL)
+        Row() {
+          // Lv 标签（顶部，左对齐）
+          Text(`Lv.${this.forum.level}`)
+            .fontSize(11)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.themeState.accentText)
+            .backgroundColor(this.themeState.badgeBg)
+            .padding({ left: 7, right: 7, top: 1, bottom: 1 })
+            .borderRadius(RADIUS_PILL)
+            .maxLines(1)
+            .flexShrink(0)
+
+          Blank()
+
+          if (this.forum.isSigned) {
+            SymbolGlyph($r('sys.symbol.checkmark_circle_fill'))
+              .fontSize(14)
+              .fontColor([$r('app.color.success')])
+          } else if (this.isSigningAll || this.signingForumName === this.forum.fname) {
+            LoadingProgress()
+              .width(13)
+              .height(13)
+              .color(this.themeState.accentText)
+          }
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
 
         // 吧名（底部，左对齐，单行省略）
         Text(this.forum.fname)
@@ -1166,10 +1333,12 @@ struct ForumItem {
             Text(`Lv.${this.forum.level}`)
               .fontSize(11)
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.themeState.primary)
-              .backgroundColor(this.themeState.primary_light)
+              .fontColor(this.themeState.accentText)
+              .backgroundColor(this.themeState.badgeBg)
               .padding({ left: 7, right: 7, top: 1, bottom: 1 })
               .borderRadius(RADIUS_PILL)
+              .maxLines(1)
+              .flexShrink(0)
               .margin({ right: 6 })
 
             Text($r('app.string.forum_meta_format', formatCount(this.forum.memberCount), formatCount(this.forum.threadNum)))
@@ -1183,7 +1352,7 @@ struct ForumItem {
           .margin({ top: 4 })
         }
         .alignItems(HorizontalAlign.Start)
-        .margin({ left: 12 })
+        .margin({ left: 12, right: 8 })
         .layoutWeight(1)
 
         // 右侧：签到按钮（未签到）/ 已签到 pill（已签到），issue 功能4
@@ -1196,18 +1365,24 @@ struct ForumItem {
             .fontColor($r('app.color.success'))
             .backgroundColor($r('app.color.success_light'))
             .borderRadius(RADIUS_PILL)
-            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+            .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+            .maxLines(1)
+            .flexShrink(0)
             // 已签到状态下允许触控穿透到父 ListItem，保留点击跳转吧页能力
             .hitTestBehavior(HitTestMode.Transparent)
         } else {
           // 签到按钮：可点击，调用 signForum
-          Text(this.signingForumName === this.forum.fname ? $r('app.string.loading') : $r('app.string.forum_sign'))
+          Text((this.isSigningAll || this.signingForumName === this.forum.fname)
+            ? $r('app.string.forum_signing_short')
+            : $r('app.string.forum_sign'))
             .fontSize(12)
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.themeState.primary)
-            .backgroundColor(this.themeState.primary_light)
+            .fontColor(this.themeState.accentText)
+            .backgroundColor(this.themeState.badgeBg)
             .borderRadius(RADIUS_PILL)
             .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+            .maxLines(1)
+            .flexShrink(0)
             // Block：阻止触控穿透到父 ListItem，避免签到时同时触发跳转
             .hitTestBehavior(HitTestMode.Block)
             .onClick(() => {

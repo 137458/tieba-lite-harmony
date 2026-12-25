@@ -85,3 +85,65 @@ export class DraftManager {
     }
   }
 }
+
+// ============================================================================
+// 评论回复草稿缓存（按回复目标 tid:postId:subPostId 索引，LRU 上限 30 条）
+// 解决用户关闭 ReplyBox 回看原帖或误滑关闭半模态时已输入内容丢失的 UX 痛点
+// ============================================================================
+
+const REPLY_DRAFT_MAX_ENTRIES: number = 30;
+const replyDraftCache: Map<string, string> = new Map<string, string>();
+
+/** 构造评论回复草稿唯一键 */
+export function buildReplyDraftKey(tid: number, postId: number = 0, subPostId: number = 0): string {
+  return `${tid}:${postId}:${subPostId}`;
+}
+
+/** 保存评论回复草稿（纯空白内容视为清空） */
+export function saveReplyDraft(tid: number, postId: number, subPostId: number, content: string): void {
+  if (tid <= 0) {
+    return;
+  }
+  const key: string = buildReplyDraftKey(tid, postId, subPostId);
+  if (content.trim().length === 0) {
+    replyDraftCache.delete(key);
+    return;
+  }
+  if (replyDraftCache.has(key)) {
+    replyDraftCache.delete(key);
+  } else if (replyDraftCache.size >= REPLY_DRAFT_MAX_ENTRIES) {
+    const oldestKey: string | undefined = replyDraftCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      replyDraftCache.delete(oldestKey);
+    }
+  }
+  replyDraftCache.set(key, content);
+}
+
+/** 读取评论回复草稿（命中时刷新 LRU 顺序） */
+export function loadReplyDraft(tid: number, postId: number, subPostId: number): string {
+  if (tid <= 0) {
+    return '';
+  }
+  const key: string = buildReplyDraftKey(tid, postId, subPostId);
+  const saved: string | undefined = replyDraftCache.get(key);
+  if (saved === undefined) {
+    return '';
+  }
+  replyDraftCache.delete(key);
+  replyDraftCache.set(key, saved);
+  return saved;
+}
+
+/** 清除指定回复目标的草稿（发送成功后调用） */
+export function clearReplyDraft(tid: number, postId: number, subPostId: number): void {
+  if (tid <= 0) {
+    return;
+  }
+  replyDraftCache.delete(buildReplyDraftKey(tid, postId, subPostId));
+}
+
+/** 清空全部回复草稿（登出或测试重置时调用） */
+export function clearAllReplyDrafts(): void {
+  replyDraftCache.clear();
+}

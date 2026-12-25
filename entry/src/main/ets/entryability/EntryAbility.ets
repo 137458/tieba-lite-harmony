@@ -6,7 +6,7 @@ import connection from '@ohos.net.connection';
 import { parseAppLinkingUri } from '../utils/AppLinkingUtil';
 import { CrashRecoveryUtil } from '../utils/CrashRecoveryUtil';
 import { getResourceString, setApplicationResourceManager } from '../utils/ResourceUtil';
-import { MemoryPressureState, connectIsWifi, connectSafeBottom, connectPendingAppLinkingTid, connectPendingAppLinkingSeeLz, connectMemoryPressure } from '../model/AppStorageV2Models';
+import { MemoryPressureState, KeyboardHeightState, connectIsWifi, connectSafeBottom, connectKeyboardHeight, connectPendingAppLinkingTid, connectPendingAppLinkingSeeLz, connectMemoryPressure } from '../model/AppStorageV2Models';
 import { AppStorageManager } from '../data/AppStorage';
 import { BooleanPrefs } from '../data/PreferenceKeys';
 import { UserAuthUtil } from '../utils/UserAuthUtil';
@@ -26,6 +26,11 @@ export default class EntryAbility extends UIAbility {
   // #203 缓存 memoryPressureState 实例，避免 onMemoryLevel 每次回调都 connect
   // connect 是幂等的，但缓存后直接写字段减少查询开销
   private memoryPressureState: MemoryPressureState | null = null;
+  // 主窗口句柄及全局键盘/窗口尺寸监听（持久注册，消除回复框挂载时异步监听竞态）
+  private mainWindow: window.Window | null = null;
+  private keyboardHeightCallback: ((heightPx: number) => void) | null = null;
+  private avoidAreaCallback: ((data: window.AvoidAreaOptions) => void) | null = null;
+  private windowSizeCallback: ((size: window.Size) => void) | null = null;
 
   /**
    * #110 A2 AppStartup 重构后，以下初始化任务已迁移到 StartupTask 子类（AbilityStage 自动执行）：
@@ -150,20 +155,16 @@ export default class EntryAbility extends UIAbility {
         hilog.error(DOMAIN, 'EntryAbility', 'setWindowLayoutFullScreen failed (non-fullscreen mode): %{public}s', JSON.stringify(err));
       }
 
-      // 全局键盘避让 + safeBottom 写入
+      // 全局键盘避让 + safeBottom + 主窗口键盘高度全局同步
+      this.mainWindow = mainWindow;
       try {
         // 全局键盘避让：OFFSET 模式只调整焦点组件位置，不压缩窗口布局
-        // #93 修复 bindSheet 回复工具栏不跟键盘上移：
-        // bindSheet 是半模态浮层，独立于页面根节点，不受全局 RESIZE 影响
-        // 之前用 RESIZE + sheet keyboardAvoidMode=NONE 是错误判断（sheet 不响应全局 RESIZE）
-        // 现在改为 OFFSET（让页面级 TextInput 走 OFFSET）+ sheet 自身用 TRANSLATE_AND_RESIZE
-        // （见 ThreadPage.ets bindSheet keyboardAvoidMode 配置）
-        // 避免双套避让机制冲突：全局 RESIZE + sheet TRANSLATE_AND_RESIZE 会双重压缩
-        mainWindow.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.OFFSET);
+        const uiContext = mainWindow.getUIContext();
+        uiContext.setKeyboardAvoidMode(KeyboardAvoidMode.OFFSET);
+        this.registerMainWindowKeyboardListeners(mainWindow);
 
         if (isFullScreen) {
           // 全屏模式：App 自己处理避让，写入实际避让高度
-          const uiContext = mainWindow.getUIContext();
           const indicatorAvoid = mainWindow.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
           const indicatorHeight = uiContext.px2vp(indicatorAvoid.bottomRect.height);
           // 设备无手势条（如非全面屏）时 indicatorHeight=0，用兜底值 24 避免底部 padding 不足
@@ -239,7 +240,90 @@ export default class EntryAbility extends UIAbility {
 
   onWindowStageDestroy(): void {
     // Main window is destroyed, release UI related resources
+    this.unregisterMainWindowKeyboardListeners();
     hilog.info(DOMAIN, 'EntryAbility', '%{public}s', 'Ability onWindowStageDestroy');
+  }
+
+  /** 在主窗口持久注册软键盘高度与视口尺寸监听，实时写入 AppStorageV2(KeyboardHeightState) */
+  private registerMainWindowKeyboardListeners(win: window.Window): void {
+    this.unregisterMainWindowKeyboardListeners();
+    this.mainWindow = win;
+    const keyboardState: KeyboardHeightState = connectKeyboardHeight();
+    try {
+      const uiContext = win.getUIContext();
+      const rectHeightPx: number = win.getWindowProperties().windowRect.height;
+      if (rectHeightPx > 0) {
+        keyboardState.windowHeightVp = uiContext.px2vp(rectHeightPx);
+      }
+      const kbAvoid = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_KEYBOARD);
+      keyboardState.heightVp = kbAvoid.bottomRect.height > 0 ? uiContext.px2vp(kbAvoid.bottomRect.height) : 0;
+    } catch (err) {
+      hilog.warn(DOMAIN, 'EntryAbility', 'init keyboard metrics failed: %{public}s', JSON.stringify(err));
+    }
+
+    const onKbHeight = (heightPx: number): void => {
+      try {
+        keyboardState.heightVp = heightPx > 0 ? win.getUIContext().px2vp(heightPx) : 0;
+      } catch (err) {
+        hilog.warn(DOMAIN, 'EntryAbility', 'px2vp keyboardHeight failed: %{public}s', JSON.stringify(err));
+      }
+    };
+    const onAvoidArea = (data: window.AvoidAreaOptions): void => {
+      if (data.type !== window.AvoidAreaType.TYPE_KEYBOARD) {
+        return;
+      }
+      try {
+        const hPx: number = data.area.bottomRect.height;
+        keyboardState.heightVp = hPx > 0 ? win.getUIContext().px2vp(hPx) : 0;
+      } catch (err) {
+        hilog.warn(DOMAIN, 'EntryAbility', 'px2vp avoidArea keyboard failed: %{public}s', JSON.stringify(err));
+      }
+    };
+    const onWinSize = (size: window.Size): void => {
+      if (size.height <= 0) {
+        return;
+      }
+      try {
+        keyboardState.windowHeightVp = win.getUIContext().px2vp(size.height);
+      } catch (err) {
+        hilog.warn(DOMAIN, 'EntryAbility', 'px2vp windowSize failed: %{public}s', JSON.stringify(err));
+      }
+    };
+
+    this.keyboardHeightCallback = onKbHeight;
+    this.avoidAreaCallback = onAvoidArea;
+    this.windowSizeCallback = onWinSize;
+    try {
+      win.on('keyboardHeightChange', onKbHeight);
+      win.on('avoidAreaChange', onAvoidArea);
+      win.on('windowSizeChange', onWinSize);
+    } catch (err) {
+      hilog.warn(DOMAIN, 'EntryAbility', 'register keyboard listeners failed: %{public}s', JSON.stringify(err));
+    }
+  }
+
+  /** 注销主窗口键盘与视口监听，避免窗口销毁后回调泄漏 */
+  private unregisterMainWindowKeyboardListeners(): void {
+    const win: window.Window | null = this.mainWindow;
+    if (win !== null) {
+      try {
+        if (this.keyboardHeightCallback !== null) {
+          win.off('keyboardHeightChange', this.keyboardHeightCallback);
+        }
+        if (this.avoidAreaCallback !== null) {
+          win.off('avoidAreaChange', this.avoidAreaCallback);
+        }
+        if (this.windowSizeCallback !== null) {
+          win.off('windowSizeChange', this.windowSizeCallback);
+        }
+      } catch (err) {
+        hilog.warn(DOMAIN, 'EntryAbility', 'unregister keyboard listeners failed: %{public}s', JSON.stringify(err));
+      }
+    }
+    this.keyboardHeightCallback = null;
+    this.avoidAreaCallback = null;
+    this.windowSizeCallback = null;
+    this.mainWindow = null;
   }
 
   onForeground(): void {

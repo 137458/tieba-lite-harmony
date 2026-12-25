@@ -1185,6 +1185,9 @@ export struct FavoritePage {
   TabButton(label: Resource, index: number) {
     Text(label)
       .fontSize(this.currentTab === index ? 16 : 14)
+      .minFontSize(11)
+      .maxFontSize(this.currentTab === index ? 16 : 14)
+      .maxLines(1)
       .fontWeight(this.currentTab === index ? FontWeight.Bold : FontWeight.Normal)
       .fontColor(this.currentTab === index ?
         $r('app.color.text_primary') : $r('app.color.text_secondary'))

@@ -4,6 +4,7 @@ import { AppStorageManager } from './AppStorage';
 import { CredentialVault } from './CredentialVault';
 import { connectLogin } from '../model/AppStorageV2Models';
 import { StringPrefs, BooleanPrefs } from './PreferenceKeys';
+import { clearAllReplyDrafts } from '../utils/DraftManager';
 
 const LEGACY_CREDENTIAL_KEYS: string[] = [StringPrefs.BDUSS.key, StringPrefs.STOKEN.key];
 const CREDENTIAL_STORAGE_MIGRATION_KEY: string = BooleanPrefs.CREDENTIAL_NON_PERSISTENT_MIGRATED.key;
@@ -62,6 +63,7 @@ export class AuthSessionManager {
     await CredentialVault.clear();
     await storage.remove(CREDENTIAL_STORAGE_MIGRATION_KEY);
     webview.WebCookieManager.clearAllCookiesSync();
+    clearAllReplyDrafts();
     await AuthSessionManager.removeKeys(storage, SESSION_CACHE_KEYS);
   }
 

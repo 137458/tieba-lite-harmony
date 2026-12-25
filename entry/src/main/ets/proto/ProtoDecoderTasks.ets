@@ -261,9 +261,12 @@ export function decodePbPageResTask(bytes: Uint8Array): SendablePbPageResult {
           const threadReader: ProtoReader = dataReader.readMessage();
           while (!threadReader.isEnd()) {
             const threadTag: ProtoTag = threadReader.readTag();
-            if (threadTag.fieldNumber === 2) {
-              threadTid = threadReader.readVarint();
-              result.thread.tid = threadTid;
+            if (threadTag.fieldNumber === 1 || threadTag.fieldNumber === 2) {
+              const tidValue: number = threadReader.readVarint();
+              if (tidValue > 0) {
+                threadTid = tidValue;
+                result.thread.tid = tidValue;
+              }
             } else if (threadTag.fieldNumber === 3) {
               result.thread.title = threadReader.readString();
             } else if (threadTag.fieldNumber === 4) {
@@ -299,6 +302,8 @@ export function decodePbPageResTask(bytes: Uint8Array): SendablePbPageResult {
                 const agreeTag: ProtoTag = agreeReader.readTag();
                 if (agreeTag.fieldNumber === 1) {
                   result.thread.agreeNum = agreeReader.readVarint();
+                } else if (agreeTag.fieldNumber === 2) {
+                  result.thread.isAgreed = agreeReader.readVarint() !== 0;
                 } else if (agreeTag.fieldNumber === 4) {
                   result.thread.disagreeNum = agreeReader.readVarint();
                 } else {
@@ -323,7 +328,16 @@ export function decodePbPageResTask(bytes: Uint8Array): SendablePbPageResult {
       if (result.thread.forumName.length === 0 && forumName.length > 0) {
         result.thread.forumName = forumName;
       }
-      result.thread.forumInfo = result.forum;
+      // 补全 thread.forumInfo（仅补充缺失字段，不覆盖 field 155 已解出的 isFollowed/avatar）
+      if (result.thread.forumInfo.id <= 0 && result.forum.id > 0) {
+        result.thread.forumInfo.id = result.forum.id;
+      }
+      if (result.thread.forumInfo.name.length === 0 && result.forum.name.length > 0) {
+        result.thread.forumInfo.name = result.forum.name;
+      }
+      if (result.thread.forumInfo.avatar.length === 0 && result.forum.avatar.length > 0) {
+        result.thread.forumInfo.avatar = result.forum.avatar;
+      }
       // 补全 forumId
       result.forumId = forumIdValue;
       // 补全 thread.author
@@ -483,6 +497,8 @@ function rebuildThreadInfo(s: SendableThreadInfo): ThreadInfo {
   t.viewNum = s.viewNum;
   t.agreeNum = s.agreeNum;
   t.disagreeNum = s.disagreeNum;
+  t.isAgreed = s.isAgreed;
+  t.isDisagreed = s.isDisagreed;
   t.isTop = s.isTop;
   t.isGood = s.isGood;
   t.isEssence = s.isEssence;

@@ -73,6 +73,18 @@ export class SignAllForumsResult {
   signedCount: number = 0;
   failedCount: number = 0;
   signedFids: number[] = [];
+  /** 服务端原本就已签到的吧 fid（用于同步本地过期的未签到状态，避免仍需手动刷新） */
+  alreadySignedFids: number[] = [];
+}
+
+/** 一键签到实时进度快照（供 HomePage 逐批/逐吧即时更新列表与进度条） */
+export class SignAllProgress {
+  totalCount: number = 0;
+  completedCount: number = 0;
+  signedCount: number = 0;
+  failedCount: number = 0;
+  newlySignedFids: number[] = [];
+  currentForumName: string = '';
 }
 
 /** /c/f/post/threadstore 响应（对齐原 app ThreadStoreBean） */

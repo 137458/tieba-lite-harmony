@@ -173,8 +173,8 @@ export function encodeAddPostReq(params: IAddPostReqParams): Uint8Array {
   // name_show（field 58，当前用户显示名）
   dataWriter.writeString(58, params.nameShow);
 
-  // is_pictxt（field 60，纯文本回帖为 "0"）
-  dataWriter.writeString(60, '0');
+  // is_pictxt（field 60：含图片引用 #(pic, 时为 "1"，纯文本回帖为 "0"）
+  dataWriter.writeString(60, params.content.includes('#(pic,') ? '1' : '0');
 
   // 顶层 data（field 1）
   writer.writeMessage(1, dataWriter.finish());

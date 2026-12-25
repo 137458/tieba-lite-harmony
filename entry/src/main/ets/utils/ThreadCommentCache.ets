@@ -165,12 +165,20 @@ export function requestCommentPreview(tid: number, onResult: (posts: SubPostInfo
  * 收集各楼层的楼中楼回复，按 createTime 降序（同刻按 spid 降序）排序，
  * 截取前 SUB_POST_PREVIEW_MAX 条（取前几楼，跳过楼主首楼——楼主首楼内容已在卡片摘要显示）
  */
-export function extractCommentPreview(pbPageResult: PbPageResult): SubPostInfo[] {
+export function extractCommentPreview(pbPageResult: PbPageResult, fallbackTid: number = 0): SubPostInfo[] {
   const posts: SubPostInfo[] = [];
+  const effectiveTid: number = pbPageResult.thread.tid > 0 ? pbPageResult.thread.tid : fallbackTid;
   for (let i = 0; i < pbPageResult.posts.list.length; i++) {
     const post = pbPageResult.posts.list[i];
     for (let j = 0; j < post.subPostList.length; j++) {
-      posts.push(post.subPostList[j]);
+      const sub: SubPostInfo = post.subPostList[j];
+      if (sub.tid <= 0 && effectiveTid > 0) {
+        sub.tid = effectiveTid;
+      }
+      if (sub.floor <= 0 && post.floor > 0) {
+        sub.floor = post.floor;
+      }
+      posts.push(sub);
     }
   }
   posts.sort((left: SubPostInfo, right: SubPostInfo) => {
@@ -212,7 +220,7 @@ async function fetchCommentPreview(tid: number,
     const result: PbPageResult = await (fetcher !== undefined ?
       fetcher(tid) :
       TiebaAPI.getPosts({ threadId: tid, page: 1, onlyAuthor: false, sort: 0 }));
-    const preview: SubPostInfo[] = extractCommentPreview(result);
+    const preview: SubPostInfo[] = extractCommentPreview(result, tid);
     // setCachedCommentPreview 会同步通知所有订阅方
     setCachedCommentPreview(tid, preview);
   } catch (err) {

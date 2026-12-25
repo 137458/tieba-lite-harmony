@@ -1,7 +1,5 @@
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
-import { common } from '@kit.AbilityKit';
 import { inputMethod } from '@kit.IMEKit';
-import { window } from '@kit.ArkUI';
 import { TiebaAPI } from '../api/TiebaAPI';
 import { getResourceString } from '../utils/ResourceUtil';
 import { EmoticonManager, EmoticonInfo } from '../utils/EmoticonManager';
@@ -9,65 +7,53 @@ import { AppStorageManager } from '../data/AppStorage';
 import { StringPrefs } from '../data/PreferenceKeys';
 import { UploadedPicInfo } from '../utils/ImageUploader';
 import { connectTheme, ThemeState } from '../theme/ThemeManager';
+import { RADIUS_SM, RADIUS_PILL, BORDER_HAIRLINE } from '../theme/DesignTokens';
+import {
+  SafeBottomState,
+  KeyboardHeightState,
+  connectSafeBottom,
+  connectKeyboardHeight
+} from '../model/AppStorageV2Models';
 import { VibratorUtil } from '../utils/VibratorUtil';
-import { PostInfo, ContentFragment, ContentFragmentType, UserInfo } from '../model/ForumModels';
+import { PostInfo } from '../model/ForumModels';
 import { formatRelativeTime } from '../utils/TimeUtil';
+import { RichContentText } from './RichContentText';
+import {
+  resolveAuthorDisplayName,
+  normalizeFloorNumber,
+  insertTextAtCursor,
+  TextInsertResult,
+  MentionCandidate
+} from '../utils/CommentRenderUtil';
+import { loadReplyDraft, saveReplyDraft, clearReplyDraft } from '../utils/DraftManager';
 import { Logger } from '../utils/Logger';
 
 const TAG: string = 'ReplyBox';
-
-/**
- * 内嵌回复框组件（替代原 ReplyPage 跳转方案）
- *
- * 通过 bindSheet 半模态弹出，由父组件（ThreadPage / SubPostsPage）触发显示。
- * 接收回复目标参数（tid/fid/forumName + 可选楼中楼参数），
- * 内部管理 content/selectedImages/showEmojiPanel 等本地状态。
- *
- * 实现：
- *   - 文本回复 + 表情面板（#(表情名) 插入）
- *   - 图片上传（选择图片 → 上传至 /c/s/uploadPicture → #(pic,picId,w,h) 嵌入 content）
- *   - 楼中楼回复时 content 自动加前缀 "回复 #(reply, portrait, userName) :"（对齐 ReplyPage.kt:658）
- *   - 调用 TiebaAPI.addPost 发送，成功后通过 onSentSuccess 回调通知父组件
- *   - 表情面板与键盘互斥：点表情按钮主动 clearFocus 收键盘
- *
- * 使用方式（父组件）：
- *   @Local showReplySheet: boolean = false;
- *   @Local replyTarget: ReplyTarget = new ReplyTarget();
- *   @Builder ReplySheetBuilder() {
- *     ReplyBox({
- *       tid: this.replyTarget.tid,
- *       fid: this.replyTarget.fid,
- *       forumName: this.replyTarget.forumName,
- *       postId: this.replyTarget.postId,
- *       subPostId: this.replyTarget.subPostId,
- *       replyUid: this.replyTarget.replyUid,
- *       replyUserName: this.replyTarget.replyUserName,
- *       replyUserPortrait: this.replyTarget.replyUserPortrait,
- *       floor: this.replyTarget.floor,
- *       onSentSuccess: () => { this.showReplySheet = false; },
- *       onClose: () => { this.showReplySheet = false; }
- *     })
- *   }
- *   // 触发：this.replyTarget = ...; this.showReplySheet = true;
- *   // bindSheet($$this.showReplySheet, this.ReplySheetBuilder(), { ... })
- */
 
 /** 回帖内容最大长度（对齐 Android ReplyPage EditText maxLength） */
 const MAX_CONTENT_LENGTH: number = 2000;
 /** 单次回帖最多图片数（对齐 Android ReplyPage 限制） */
 const MAX_IMAGE_COUNT: number = 9;
+/** 文本编辑区默认一般高度（约 4 行舒适阅读/输入，支持拖拽顶柄或点击展开手动调高） */
+const DEFAULT_EDITOR_HEIGHT_VP: number = 104;
+/** 文本编辑区最小/最大高度（vp） */
+const MIN_EDITOR_HEIGHT_VP: number = 84;
+const MAX_EDITOR_HEIGHT_VP: number = 380;
+/** 表情面板默认/最小/最大高度（对齐最近键盘高度，切换无跳动） */
+const DEFAULT_PANEL_HEIGHT_VP: number = 276;
+const MIN_PANEL_HEIGHT_VP: number = 240;
+const MAX_PANEL_HEIGHT_VP: number = 340;
+/** 挂载后自动触发初始动作（聚焦键盘/选图）的微小延迟（ms） */
+const INIT_ACTION_DELAY_MS: number = 30;
+
+/** 回复框初始打开模式 */
+export const REPLY_MODE_KEYBOARD: string = 'keyboard';
+export const REPLY_MODE_EMOJI: string = 'emoji';
+export const REPLY_MODE_IMAGE: string = 'image';
+export const REPLY_MODE_MENTION: string = 'mention';
 
 /**
- * 回复目标参数（父组件统一持有，每次打开 sheet 时新建实例触发 @Local 刷新）
- * 字段含义对齐 ReplyPage 路由参数
- *
- * #243 新增 originalPost 字段：承载楼中楼回复时的原帖完整信息（头像/楼层/用户名/时间/正文 fragments）
- * 用于 OriginalPostPreview 预览卡片渲染。普通回帖时保持默认空对象（pid=0），ReplyBox 内通过
- * originalPost.pid > 0 判断是否显示预览卡片
- *
- * 类型选择 PostInfo（#243 用户决策"复用 PostInfo"）：
- * - ThreadPage 楼中楼场景：直接传入楼层 PostInfo
- * - SubPostsPage 楼中楼场景：把 SubPostInfo 转换为 PostInfo（spid→pid、author/fragments/floor/createTime 复制）
+ * 回复目标参数（父组件统一持有，每次打开回复框时新建实例触发 @Local 刷新）
  */
 export class ReplyTarget {
   tid: number = 0;
@@ -81,6 +67,8 @@ export class ReplyTarget {
   floor: number = 0;
   /** #243 原帖预览数据（仅楼中楼场景 pid > 0 时显示预览卡片） */
   originalPost: PostInfo = new PostInfo();
+  /** 打开后的初始交互模式：keyboard / emoji / image / mention */
+  initialMode: string = REPLY_MODE_KEYBOARD;
 }
 
 @ComponentV2
@@ -97,17 +85,18 @@ export struct ReplyBox {
   @Param replyUid: number = 0;
   @Param replyUserName: string = '';
   @Param replyUserPortrait: string = '';
-  /** 楼层号（仅用于标题显示，目前不在 ReplyBox 内使用） */
+  /** 楼层号 */
   @Param floor: number = 0;
-  /**
-   * #243 原帖预览数据（仅楼中楼场景 pid > 0 时显示预览卡片）
-   * 父组件 openReplyBox 楼中楼场景传入完整 PostInfo，普通回帖保持默认空对象
-   */
+  /** #243 原帖预览数据（仅楼中楼场景 pid > 0 时显示预览卡片） */
   @Param originalPost: PostInfo = new PostInfo();
+  /** 打开后的初始模式（keyboard / emoji / image / mention） */
+  @Param initialMode: string = REPLY_MODE_KEYBOARD;
+  /** 当前帖子可快捷 @ 的参与者（楼主优先 + 活跃楼层作者） */
+  @Param mentionCandidates: MentionCandidate[] = [];
 
-  /** 发送成功回调（父组件用于关闭 sheet 并刷新列表） */
+  /** 发送成功回调（父组件用于关闭面板并刷新/定位列表） */
   @Event onSentSuccess?: () => void;
-  /** 关闭回调（用户点击关闭/蒙层关闭时触发） */
+  /** 关闭回调（用户点击关闭/遮罩/返回键时触发） */
   @Event onClose?: () => void;
 
   /** 输入框内容（不含楼中楼前缀，发送时拼前缀） */
@@ -116,6 +105,8 @@ export struct ReplyBox {
   @Local isSending: boolean = false;
   /** 是否显示表情面板 */
   @Local showEmojiPanel: boolean = false;
+  /** 是否显示快捷 @ 候选栏 */
+  @Local showMentionBar: boolean = false;
   /** #243 原帖预览卡片展开/收起状态（默认收起显示 2 行预览） */
   @Local isOriginalPostExpanded: boolean = false;
   /** 当前用户显示名（从 AppStorageManager 读取，用作 name_show） */
@@ -128,33 +119,132 @@ export struct ReplyBox {
   @Local isUploading: boolean = false;
   /** 原图模式开关（true=10MB 阈值不压缩，false=5MB 阈值压缩） */
   @Local isOriginImage: boolean = false;
-  /** 键盘高度（vp）：手动键盘避让用，见 registerKeyboardListener */
-  @Local keyboardHeightVp: number = 0;
+  /** 文本编辑区高度（vp）：默认一般高度 104vp，可拖拽顶柄或点展开按钮手动调高 */
+  @Local editorHeightVp: number = DEFAULT_EDITOR_HEIGHT_VP;
+  /** 记录最近一次真实软键盘高度，用于与表情面板等高无缝切换 */
+  @Local lastKnownKeyboardHeightVp: number = DEFAULT_PANEL_HEIGHT_VP;
+  /** 全局主窗口键盘与视口高度状态（由 EntryAbility 持久监听，零异步竞态） */
+  @Local keyboardState: KeyboardHeightState = connectKeyboardHeight();
+  @Local safeBottomState: SafeBottomState = connectSafeBottom();
   @Local themeState: ThemeState = connectTheme();
 
-  /** keyboardHeightChange 监听持有的窗口引用（aboutToDisappear 注销用） */
-  private keyboardWindow: window.Window | null = null;
+  /** TextArea 控制器（支持表情/@ 精准光标位置插入与光标回定位） */
+  private textAreaController: TextAreaController = new TextAreaController();
+  /** 最近一次光标/选区位置（收起键盘切表情面板后依然保持原光标位置） */
+  private selectionStart: number = 0;
+  private selectionEnd: number = 0;
+  /** 拖拽调节高度起始基准值（vp） */
+  private dragStartHeightVp: number = DEFAULT_EDITOR_HEIGHT_VP;
+  /** 初始动作定时器句柄（aboutToDisappear 时清理） */
+  private initActionTimer: number = -1;
   /** 组件销毁标志：异步回调内守卫，避免销毁后写 @Local */
   private isDestroyed: boolean = false;
+  /** 是否已成功发送（决定销毁时是否保留未发草稿） */
+  private didSendSuccess: boolean = false;
 
-  // Toast 提示 helper（API 12+ 推荐用 UIContext.getPromptAction() 替代全局 promptAction）
+  @Monitor('keyboardState.heightVp')
+  onKeyboardHeightChanged(): void {
+    const h: number = this.keyboardState.heightVp;
+    if (h >= 140) {
+      this.lastKnownKeyboardHeightVp = h;
+      // 软键盘真正弹起时确保表情面板关闭，杜绝双面板叠高
+      if (this.showEmojiPanel) {
+        this.showEmojiPanel = false;
+      }
+    }
+  }
+
   private showToast(message: string): void {
-    this.getUIContext().getPromptAction().showToast({ message });
+    try {
+      this.getUIContext().getPromptAction().showToast({ message });
+    } catch (err) {
+      Logger.warn(TAG, `[ReplyBox] showToast failed: ${(err as Error).message}`);
+    }
   }
 
   async aboutToAppear(): Promise<void> {
     this.emoticons = EmoticonManager.getAllEmoticons();
-    this.registerKeyboardListener();
-    // 读取当前用户显示名（对齐 TiebaLite AccountUtil.nameShow，HarmonyOS 用 AppStorage 存储）
+    if (this.keyboardState.heightVp >= 140) {
+      this.lastKnownKeyboardHeightVp = this.keyboardState.heightVp;
+    }
+
+    // 恢复同回复目标下尚未发送的草稿（防止误关闭导致长回复丢失）
+    const savedDraft: string = loadReplyDraft(this.tid, this.postId, this.subPostId);
+    if (savedDraft.length > 0 && this.content.length === 0) {
+      this.content = savedDraft;
+      this.selectionStart = savedDraft.length;
+      this.selectionEnd = savedDraft.length;
+      this.showToast(getResourceString($r('app.string.reply_draft_restored')));
+    }
+
+    // 按入口意图初始化面板状态（表情入口直接开表情，@入口展开候选条，默认拉起键盘）
+    if (this.initialMode === REPLY_MODE_EMOJI) {
+      this.showEmojiPanel = true;
+    } else {
+      if (this.initialMode === REPLY_MODE_MENTION && this.mentionCandidates.length > 0) {
+        this.showMentionBar = true;
+      }
+      this.scheduleInitialAction();
+    }
+
+    // 读取当前用户显示名（用作 name_show）
     try {
       const nickname: string = await AppStorageManager.getInstance().getString(StringPrefs.NICKNAME.key);
+      if (this.isDestroyed) {
+        return;
+      }
       this.nameShow = nickname;
     } catch (err) {
       Logger.warn(TAG, `[ReplyBox] read nickname failed: ${(err as Error).message}`);
     }
-    if (this.nameShow.length === 0) {
+    if (!this.isDestroyed && this.nameShow.length === 0) {
       this.nameShow = getResourceString($r('app.string.profile_default_name'));
       Logger.warn(TAG, '[ReplyBox] nameShow is empty, fallback to default');
+    }
+  }
+
+  /** 组件挂载后执行初始聚焦或打开选图 */
+  private scheduleInitialAction(): void {
+    if (this.initActionTimer >= 0) {
+      clearTimeout(this.initActionTimer);
+    }
+    this.initActionTimer = setTimeout(() => {
+      this.initActionTimer = -1;
+      if (this.isDestroyed) {
+        return;
+      }
+      if (this.initialMode === REPLY_MODE_IMAGE) {
+        this.pickImages().catch((err: Error) => {
+          Logger.warn(TAG, `[ReplyBox] initial pickImages failed: ${err.message}`);
+        });
+        return;
+      }
+      this.focusEditor();
+    }, INIT_ACTION_DELAY_MS);
+  }
+
+  /** 让输入框获焦并恢复光标位置 */
+  private focusEditor(): void {
+    try {
+      this.getUIContext().getFocusController().requestFocus('replyTextArea');
+      const targetCaret: number = Math.max(0, Math.min(this.content.length, this.selectionEnd));
+      this.textAreaController.caretPosition(targetCaret);
+    } catch (err) {
+      Logger.warn(TAG, `[ReplyBox] focusEditor failed: ${(err as Error).message}`);
+    }
+  }
+
+  /** 主动收起系统软键盘与输入框焦点 */
+  private dismissKeyboard(): void {
+    try {
+      this.getUIContext().getFocusController().clearFocus();
+    } catch (err) {
+      Logger.warn(TAG, `[ReplyBox] clearFocus failed: ${(err as Error).message}`);
+    }
+    try {
+      inputMethod.getController().stopInputSession();
+    } catch (err) {
+      Logger.warn(TAG, `[ReplyBox] stopInputSession failed: ${(err as Error).message}`);
     }
   }
 
@@ -163,52 +253,166 @@ export struct ReplyBox {
     return this.postId > 0;
   }
 
-  /**
-   * 注册键盘高度监听（手动键盘避让）
-   * 沉浸式全屏窗口（setWindowLayoutFullScreen）下 bindSheet 内置键盘避让
-   * （TRANSLATE_AND_RESIZE / RESIZE_ONLY）实测均不压缩 LARGE 面板，工具栏被键盘遮挡；
-   * 改为监听 keyboardHeightChange，对根容器加等高底部 padding（sheet 侧 keyboardAvoidMode 置 NONE）
-   */
-  private registerKeyboardListener(): void {
-    try {
-      const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      window.getLastWindow(ctx).then((win: window.Window) => {
-        if (this.isDestroyed) {
-          return;
-        }
-        this.keyboardWindow = win;
-        win.on('keyboardHeightChange', (heightPx: number) => {
-          if (this.isDestroyed) {
-            return;
-          }
-          this.keyboardHeightVp = this.getUIContext().px2vp(heightPx);
-        });
-      }).catch((err: Error) => {
-        Logger.warn(TAG, `[ReplyBox] getLastWindow failed: ${err.message}`);
-      });
-    } catch (err) {
-      Logger.warn(TAG, `[ReplyBox] register keyboard listener failed: ${(err as Error).message}`);
+  aboutToDisappear(): void {
+    this.isDestroyed = true;
+    if (this.initActionTimer >= 0) {
+      clearTimeout(this.initActionTimer);
+      this.initActionTimer = -1;
+    }
+    // 未发送成功时自动保存草稿，关闭回看原帖再回来可无缝续写
+    if (!this.didSendSuccess) {
+      saveReplyDraft(this.tid, this.postId, this.subPostId, this.content);
     }
   }
 
-  aboutToDisappear(): void {
-    this.isDestroyed = true;
-    if (this.keyboardWindow !== null) {
-      try {
-        this.keyboardWindow.off('keyboardHeightChange');
-      } catch (err) {
-        Logger.warn(TAG, `[ReplyBox] off keyboardHeightChange failed: ${(err as Error).message}`);
-      }
-      this.keyboardWindow = null;
+  /** 被回复用户的可读显示名（优先 nickname，兼容纯 replyUserName） */
+  private getReplyTargetDisplayName(): string {
+    if (this.originalPost.pid > 0) {
+      return resolveAuthorDisplayName(this.originalPost.author, this.replyUserName);
     }
+    return this.replyUserName;
+  }
+
+  /** 顶部标题文案：明确展示当前是回复主题还是回复某楼某人 */
+  private buildHeaderTitle(): string {
+    if (this.isSubPostReply()) {
+      const targetName: string = this.getReplyTargetDisplayName();
+      if (targetName.length > 0) {
+        return getResourceString($r('app.string.reply_to_user_label', targetName));
+      }
+      return getResourceString($r('app.string.reply_subpost_title'));
+    }
+    return getResourceString($r('app.string.reply_thread_title'));
   }
 
   /** placeholder 提示文案 */
   buildPlaceholder(): string {
-    if (this.isSubPostReply()) {
-      return getResourceString($r('app.string.reply_subpost_placeholder', this.replyUserName));
+    const targetName: string = this.getReplyTargetDisplayName();
+    if (this.isSubPostReply() && targetName.length > 0) {
+      return getResourceString($r('app.string.reply_subpost_placeholder', targetName));
     }
     return getResourceString($r('app.string.reply_thread_placeholder'));
+  }
+
+  /** 一键清空当前输入与对应草稿 */
+  private clearDraftAndContent(): void {
+    this.content = '';
+    this.selectionStart = 0;
+    this.selectionEnd = 0;
+    clearReplyDraft(this.tid, this.postId, this.subPostId);
+  }
+
+  /** 字数计数器颜色（接近上限预警、达上限高亮警示） */
+  private getCounterColor(): ResourceColor {
+    if (this.content.length >= MAX_CONTENT_LENGTH) {
+      return $r('app.color.error');
+    }
+    if (this.content.length >= Math.floor(MAX_CONTENT_LENGTH * 0.9)) {
+      return $r('app.color.warning');
+    }
+    return $r('app.color.text_caption');
+  }
+
+  /** 表情面板高度（对齐最近软键盘高度，键盘↔表情无缝原地切换） */
+  private getEmojiPanelHeightVp(): number {
+    return Math.max(MIN_PANEL_HEIGHT_VP, Math.min(MAX_PANEL_HEIGHT_VP, Math.round(this.lastKnownKeyboardHeightVp)));
+  }
+
+  /** 底部键盘/面板区当前总占用高度（vp） */
+  private getBottomReservedHeightVp(): number {
+    if (this.showEmojiPanel) {
+      return this.getEmojiPanelHeightVp() + this.safeBottomState.value;
+    }
+    return this.keyboardState.heightVp > 0 ? this.keyboardState.heightVp : this.safeBottomState.value;
+  }
+
+  /** 计算当前视口与键盘/面板组合下，编辑区可安全展开的最大高度（vp） */
+  private getMaxEditorHeightVp(): number {
+    const windowH: number = this.keyboardState.windowHeightVp > 0 ? this.keyboardState.windowHeightVp : 820;
+    const overhead: number = 22 /* dragHandle */ + 42 /* topBar */ + 52 /* bottomActionBar */ + 12 /* editorMargins */
+      + (this.originalPost.pid > 0 ? (this.isOriginalPostExpanded ? 148 : 92) : 0)
+      + (this.selectedImages.length > 0 ? 84 : 0)
+      + (this.showMentionBar && this.mentionCandidates.length > 0 ? 40 : 0)
+      + this.getBottomReservedHeightVp()
+      + 84 /* 状态栏 + 顶部可回看原帖留白 */;
+    const available: number = windowH - overhead;
+    return Math.max(MIN_EDITOR_HEIGHT_VP, Math.min(MAX_EDITOR_HEIGHT_VP, Math.floor(available)));
+  }
+
+  /** 当前生效的编辑区高度（自动限制在安全范围内，确保工具栏始终紧贴键盘上方） */
+  private getEffectiveEditorHeightVp(): number {
+    const maxH: number = this.getMaxEditorHeightVp();
+    return Math.max(MIN_EDITOR_HEIGHT_VP, Math.min(this.editorHeightVp, maxH));
+  }
+
+  /** 当前编辑区是否处于手动展开态 */
+  private isEditorExpanded(): boolean {
+    return this.getEffectiveEditorHeightVp() >= DEFAULT_EDITOR_HEIGHT_VP + 56;
+  }
+
+  /** 在默认一般高度与展开大高度之间平滑切换 */
+  private toggleEditorHeight(): void {
+    VibratorUtil.light();
+    const targetHeight: number = this.isEditorExpanded()
+      ? DEFAULT_EDITOR_HEIGHT_VP
+      : Math.max(DEFAULT_EDITOR_HEIGHT_VP + 110, this.getMaxEditorHeightVp());
+    this.getUIContext()?.animateTo({
+      duration: 200,
+      curve: Curve.EaseInOut
+    }, () => {
+      this.editorHeightVp = targetHeight;
+    });
+  }
+
+  /** 在当前光标位置精准插入文本片段（表情、@提及），并同步移动光标 */
+  private insertSnippetAtCursor(snippet: string): void {
+    const res: TextInsertResult = insertTextAtCursor(
+      this.content,
+      snippet,
+      this.selectionStart,
+      this.selectionEnd,
+      MAX_CONTENT_LENGTH
+    );
+    this.content = res.content;
+    this.selectionStart = res.caret;
+    this.selectionEnd = res.caret;
+    try {
+      this.textAreaController.caretPosition(res.caret);
+    } catch (err) {
+      Logger.warn(TAG, `[ReplyBox] caretPosition failed: ${(err as Error).message}`);
+    }
+  }
+
+  /** 顶部手势拖拽调高柄（无 bindSheet 手势冲突，上下拖拽丝滑调高/收起，轻点亦可一键切换） */
+  @Builder
+  DragResizeHandle() {
+    Row() {
+      Row()
+        .width(38)
+        .height(4)
+        .borderRadius(RADIUS_PILL)
+        .backgroundColor($r('app.color.comment_accent_bar'))
+    }
+    .width('100%')
+    .height(22)
+    .justifyContent(FlexAlign.Center)
+    .alignItems(VerticalAlign.Center)
+    .backgroundColor($r('app.color.card_background'))
+    .hitTestBehavior(HitTestMode.Block)
+    .onClick(() => {
+      this.toggleEditorHeight();
+    })
+    .gesture(
+      PanGesture({ direction: PanDirection.Vertical, distance: 4 })
+        .onActionStart(() => {
+          this.dragStartHeightVp = this.getEffectiveEditorHeightVp();
+        })
+        .onActionUpdate((event: GestureEvent) => {
+          const maxH: number = this.getMaxEditorHeightVp();
+          const nextHeight: number = this.dragStartHeightVp - event.offsetY;
+          this.editorHeightVp = Math.max(MIN_EDITOR_HEIGHT_VP, Math.min(maxH, Math.round(nextHeight)));
+        })
+    )
   }
 
   /**
@@ -222,65 +426,67 @@ export struct ReplyBox {
     return this.content;
   }
 
-  /** 表情点击：将 #(表情名) 追加到 content 末尾 */
+  /** 表情点击：在光标位置插入 #(表情名) */
   onEmoticonClick(emoticon: EmoticonInfo): void {
     const mark: string = EmoticonManager.buildEmoticonMark(emoticon.name);
-    this.content = this.content + mark;
+    this.insertSnippetAtCursor(mark);
   }
 
-  /**
-   * 切换表情面板显隐
-   * 互斥逻辑（#88 键盘避让）：
-   *   - 打开表情面板：主动 clearFocus 收起键盘
-   *   - 关闭表情面板：主动 requestFocus('replyTextArea') 让 TextArea 获焦，触发键盘自动弹出
-   *     之前关闭表情后依赖用户点击 TextArea 才弹键盘，体验不连贯
-   *
-   * #241 表情面板切换动画：
-   *   - 用 this.getUIContext()?.animateTo() 包裹 showEmojiPanel 状态变化（官方推荐用法，对齐 ArkUISample/Animation 示例）
-   *   - duration 200ms + Curve.EaseInOut 进出都缓动
-   *   - clearFocus/requestFocus 焦点操作放在 animateTo 外部，避免动画期间焦点切换导致布局抖动
-   *   - 表情面板外层 Clip(true) 防溢出（在 build() 中已加）
-   */
-  toggleEmojiPanel(): void {
+  /** 快捷 @ 点击：若无候选人则直接输入 @，有候选人则展开/收起参与者栏 */
+  onMentionButtonClick(): void {
+    VibratorUtil.light();
+    if (this.mentionCandidates.length === 0) {
+      this.insertSnippetAtCursor('@');
+      this.focusEditor();
+      return;
+    }
+    this.getUIContext()?.animateTo({
+      duration: 180,
+      curve: Curve.EaseInOut
+    }, () => {
+      this.showMentionBar = !this.showMentionBar;
+    });
+  }
+
+  /** 点击快捷 @ 候选人芯片：在光标处插入 "@昵称 " */
+  onMentionCandidateClick(candidate: MentionCandidate): void {
+    VibratorUtil.light();
+    this.insertSnippetAtCursor(`@${candidate.displayName} `);
+    this.getUIContext()?.animateTo({
+      duration: 160,
+      curve: Curve.EaseInOut
+    }, () => {
+      this.showMentionBar = false;
+    });
     if (!this.showEmojiPanel) {
-      // 打开表情前先收起键盘（避免键盘+表情同时显示导致布局异常）
-      this.getUIContext().getFocusController().clearFocus();
-      // clearFocus 在部分输入法下不触发键盘收起，补 stopInputSession 兜底
-      try {
-        inputMethod.getController().stopInputSession();
-      } catch (err) {
-        Logger.warn(TAG, `[ReplyBox] stopInputSession failed: ${(err as Error).message}`);
-      }
-      // 动画包裹状态变化，让表情面板平滑滑出
+      this.focusEditor();
+    }
+  }
+
+  /** 切换表情面板与系统键盘（等高无缝切换，工具栏原地不动） */
+  toggleEmojiPanel(): void {
+    VibratorUtil.light();
+    if (!this.showEmojiPanel) {
+      this.dismissKeyboard();
       this.getUIContext()?.animateTo({
-        duration: 200,
+        duration: 180,
         curve: Curve.EaseInOut
       }, () => {
         this.showEmojiPanel = true;
       });
     } else {
-      // 关闭表情面板：先动画收起
       this.getUIContext()?.animateTo({
-        duration: 200,
+        duration: 180,
         curve: Curve.EaseInOut
       }, () => {
         this.showEmojiPanel = false;
       });
-      // 动画结束后让 TextArea 获焦，键盘自动弹出
-      // 注意：requestFocus 放在 animateTo 外部，避免动画期间焦点切换造成布局抖动
-      try {
-        this.getUIContext().getFocusController().requestFocus('replyTextArea');
-      } catch (err) {
-        // 防御：sheet 销毁竞态下 requestFocus 可能抛错
-        Logger.warn(TAG, `[ReplyBox] toggleEmojiPanel requestFocus failed: ${(err as Error).message}`);
-      }
+      this.focusEditor();
     }
   }
 
   /**
    * 选择图片（photoAccessHelper.PhotoViewPicker，免权限）
-   * 上限 = MAX_IMAGE_COUNT - 已选数量
-   * 选择后追加到 selectedImages（不去重，对齐 Android 行为）
    */
   async pickImages(): Promise<void> {
     const remainCount: number = MAX_IMAGE_COUNT - this.selectedImages.length;
@@ -289,14 +495,12 @@ export struct ReplyBox {
       return;
     }
     try {
-      const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
       const options: photoAccessHelper.PhotoSelectOptions = new photoAccessHelper.PhotoSelectOptions();
       options.MIMEType = photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE;
       options.maxSelectNumber = remainCount;
       const picker: photoAccessHelper.PhotoViewPicker = new photoAccessHelper.PhotoViewPicker();
       const result: photoAccessHelper.PhotoSelectResult = await picker.select(options);
-      if (result.photoUris && result.photoUris.length > 0) {
-        // 追加到已选列表（spread + 字面量触发 @Local 刷新）
+      if (!this.isDestroyed && result.photoUris && result.photoUris.length > 0) {
         this.selectedImages = [...this.selectedImages, ...result.photoUris];
       }
     } catch (err) {
@@ -323,12 +527,7 @@ export struct ReplyBox {
     this.isOriginImage = !this.isOriginImage;
   }
 
-  /**
-   * 拼接图片引用文本
-   * 模板（对齐 Android ReplyPage.kt:323-344）：
-   *   #(pic,<picId>,<width>,<height>)
-   * 多图用 \n 分隔
-   */
+  /** 拼接图片引用文本 #(pic,<picId>,<width>,<height>) */
   buildImageContent(images: UploadedPicInfo[]): string {
     const lines: string[] = [];
     for (let i = 0; i < images.length; i++) {
@@ -338,11 +537,7 @@ export struct ReplyBox {
     return lines.join('\n');
   }
 
-  /**
-   * 发送回帖
-   * 校验内容非空 → 上传图片（如有）→ 调 TiebaAPI.addPost → 成功后调 onSentSuccess
-   * 失败时弹 Toast 提示，不关闭 sheet（用户可修改后重试，已选图片不清空对齐 Android）
-   */
+  /** 发送回帖 */
   async onSend(): Promise<void> {
     if (this.isSending || this.isUploading) {
       return;
@@ -386,7 +581,7 @@ export struct ReplyBox {
       }
     }
 
-    // 拼接最终 content：楼中楼前缀 + 用户输入 + 图片引用（图片引用用 \n 分隔追加到末尾）
+    // 拼接最终 content：楼中楼前缀 + 用户输入 + 图片引用
     let finalContent: string = this.buildFinalContent();
     if (imageContent.length > 0) {
       finalContent = finalContent.length > 0
@@ -394,7 +589,7 @@ export struct ReplyBox {
         : imageContent;
     }
 
-    // 追加"我的小尾巴"（用户在设置页配置，对齐 Android TiebaLite little_tail）
+    // 追加"我的小尾巴"
     try {
       const littleTail: string = await AppStorageManager.getInstance().getString(StringPrefs.LITTLE_TAIL.key, '');
       if (littleTail.length > 0 && finalContent.length > 0) {
@@ -404,7 +599,6 @@ export struct ReplyBox {
       Logger.warn(TAG, `[ReplyBox] load littleTail failed: ${(err as Error).message}`);
     }
 
-    // #121 触感反馈：发送回帖属于强调交互，触发重震动
     VibratorUtil.heavy();
     try {
       const result = await TiebaAPI.addPost({
@@ -420,6 +614,9 @@ export struct ReplyBox {
       if (result.needVcode) {
         this.showToast(getResourceString($r('app.string.reply_need_vcode')));
       } else if (result.pid > 0) {
+        this.didSendSuccess = true;
+        clearReplyDraft(this.tid, this.postId, this.subPostId);
+        this.dismissKeyboard();
         this.showToast(getResourceString($r('app.string.reply_success')));
         if (this.onSentSuccess) {
           this.onSentSuccess();
@@ -435,9 +632,74 @@ export struct ReplyBox {
     }
   }
 
+  /** 发送按钮可用性判断 */
+  canSend(): boolean {
+    return !this.isUploading
+      && !this.isSending
+      && (this.content.trim().length > 0 || this.selectedImages.length > 0);
+  }
+
+  /** 发送按钮文案 */
+  private getSendButtonLabel(): string {
+    if (this.isUploading) {
+      return getResourceString($r('app.string.reply_uploading_image'));
+    }
+    if (this.isSending) {
+      return getResourceString($r('app.string.reply_sending'));
+    }
+    return getResourceString($r('app.string.reply_send'));
+  }
+
+  /** 快捷 @ 参与者横向选择条（点击即可在光标处插入 @昵称） */
+  @Builder
+  MentionBar() {
+    Row({ space: 6 }) {
+      Text($r('app.string.reply_mention_bar_title'))
+        .fontSize(11.5)
+        .fontColor($r('app.color.text_caption'))
+        .flexShrink(0)
+        .maxLines(1)
+
+      List({ space: 6 }) {
+        ForEach(this.mentionCandidates, (candidate: MentionCandidate, idx: number) => {
+          ListItem() {
+            Row({ space: 4 }) {
+              if (candidate.isOp) {
+                Text($r('app.string.reply_mention_op_tag'))
+                  .fontSize(10)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.themeState.accentText)
+                  .maxLines(1)
+              }
+              Text(`@${candidate.displayName}`)
+                .fontSize(12)
+                .fontColor($r('app.color.text_primary'))
+                .maxLines(1)
+            }
+            .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+            .borderRadius(RADIUS_PILL)
+            .backgroundColor(candidate.isOp ? this.themeState.badgeBg : $r('app.color.input_background'))
+            .hitTestBehavior(HitTestMode.Block)
+            .onClick(() => {
+              this.onMentionCandidateClick(candidate);
+            })
+          }
+        }, (candidate: MentionCandidate, idx: number) => `${candidate.uid}_${candidate.displayName}_${idx}`)
+      }
+      .listDirection(Axis.Horizontal)
+      .scrollBar(BarState.Off)
+      .layoutWeight(1)
+      .height(30)
+    }
+    .width('100%')
+    .height(38)
+    .padding({ left: 14, right: 14 })
+    .alignItems(VerticalAlign.Center)
+    .backgroundColor($r('app.color.card_background'))
+  }
+
   @Builder
   EmojiPanel() {
-    // 表情面板：Scroll 包裹 Grid，支持滚动（58 个表情 8 列约 8 行，超出 280vp 视口）
     Scroll() {
       Grid() {
         ForEach(this.emoticons, (emoticon: EmoticonInfo, idx: number) => {
@@ -450,12 +712,9 @@ export struct ReplyBox {
                 .alt($r('app.media.startIcon'))
                 .backgroundColor($r('app.color.input_background'))
                 .borderRadius(6)
-                // A5 图片优化：网络表情图异步加载 + 高质量插值缓解锯齿 + 错误兜底
                 .syncLoad(false)
                 .interpolation(ImageInterpolation.High)
-                .onError(() => {
-                  // 表情图加载失败静默处理：alt 占位图会自动显示
-                })
+                .onError(() => { /* 表情图加载失败静默处理 */ })
             }
             .width('100%')
             .aspectRatio(1)
@@ -471,23 +730,18 @@ export struct ReplyBox {
       .rowsGap(8)
       .columnsGap(4)
       .width('100%')
-      .padding({ left: 12, right: 12, top: 12, bottom: 12 })
+      .padding({ left: 12, right: 12, top: 10, bottom: 10 })
       .backgroundColor($r('app.color.card_background'))
     }
     .scrollable(ScrollDirection.Vertical)
     .scrollBar(BarState.Auto)
     .width('100%')
-    .height(280)
+    .height(this.getEmojiPanelHeightVp())
     .backgroundColor($r('app.color.card_background'))
-    // #241 组件转场动画：animateTo 触发时按此效果过渡
-    // OPACITY 透明度从 0→1，translate 从 y:280（下方滑入）→0；退出时反向
-    .transition(TransitionEffect.OPACITY
-      .animation({ duration: 200, curve: Curve.EaseInOut })
-      .combine(TransitionEffect.translate({ y: 280 })
-        .animation({ duration: 200, curve: Curve.EaseInOut })))
+    .border({ width: { top: BORDER_HAIRLINE }, color: $r('app.color.divider') })
   }
 
-  /** 已选图片预览面板（横向滚动，每项 72x72 + 删除按钮） */
+  /** 已选图片预览面板（横向滚动，每项 68x68 + 删除按钮） */
   @Builder
   SelectedImagesPanel() {
     List({ space: 8 }) {
@@ -495,13 +749,12 @@ export struct ReplyBox {
         ListItem() {
           Stack() {
             Image(uri)
-              .width(72)
-              .height(72)
+              .width(68)
+              .height(68)
               .objectFit(ImageFit.Cover)
-              .borderRadius(6)
+              .borderRadius(8)
               .backgroundColor($r('app.color.input_background'))
               .alt($r('app.media.startIcon'))
-              // A5 图片优化：本地已选图片缩略图同步加载避免闪烁 + 自动降采样减少内存
               .syncLoad(true)
               .interpolation(ImageInterpolation.Medium)
               .autoResize(true)
@@ -509,356 +762,324 @@ export struct ReplyBox {
                 Logger.error(TAG, `[ReplyBox] image load failed: ${err.message}`);
               })
 
-            // 右上角删除按钮
             Text('×')
-              .fontSize(16)
-              .fontColor($r('app.color.text_primary'))
-              .fontWeight(700)
+              .fontSize(14)
+              .fontColor(Color.White)
+              .fontWeight(FontWeight.Bold)
               .width(20)
               .height(20)
               .textAlign(TextAlign.Center)
               .borderRadius(10)
-              .backgroundColor($r('app.color.divider'))
-              .position({ x: 56, y: -4 })
+              .backgroundColor('rgba(0, 0, 0, 0.58)')
+              .position({ x: 50, y: -2 })
               .hitTestBehavior(HitTestMode.Block)
               .onClick(() => this.removeImage(idx))
           }
-          .width(72)
-          .height(72)
+          .width(68)
+          .height(68)
         }
       }, (uri: string, idx: number) => `${uri}_${idx}`)
     }
     .listDirection(Axis.Horizontal)
     .scrollBar(BarState.Off)
     .width('100%')
-    .height(80)
-    .padding({ left: 12, right: 12, top: 4, bottom: 4 })
-    .backgroundColor($r('app.color.page_background'))
+    .height(78)
+    .padding({ left: 14, right: 14, top: 4, bottom: 4 })
+    .backgroundColor($r('app.color.card_background'))
   }
 
-  build() {
-    Column() {
-      // #242 自定义顶栏：关闭按钮 + 标题 + 发送按钮
-      // 替代 #240 移除的 bindSheet 系统三件套（title/dragBar/showClose）
-      this.TopBar()
-
-      // #243 原帖预览卡片（仅楼中楼场景 originalPost.pid > 0 时显示）
-      // 解决"看不到原帖上下文"痛点，点击展开/收起完整正文
-      if (this.originalPost.pid > 0) {
-        this.OriginalPostPreview()
-      }
-
-      // 已选图片预览（有图时显示在 TextArea 上方）
-      if (this.selectedImages.length > 0) {
-        this.SelectedImagesPanel()
-      }
-
-      // 输入区：TextArea 多行输入
-      // 点击 TextArea 时收起表情面板，键盘自动弹出（互斥逻辑）
-      // .id('replyTextArea')：bindSheet onAppear 时通过 FocusController.requestFocus('replyTextArea')
-      // 主动获焦，触发输入法弹出；onWillDismiss 时 clearFocus 避免焦点残留导致退出后跳回回复框
-      TextArea({ text: $$this.content, placeholder: this.buildPlaceholder() })
-        .id('replyTextArea')
-        .width('100%')
-        .layoutWeight(1)
-        .fontSize(15)
-        .fontColor($r('app.color.text_primary'))
-        .placeholderColor($r('app.color.text_caption'))
-        .placeholderFont({ size: 15 })
-        .backgroundColor($r('app.color.page_background'))
-        .padding({ left: 16, right: 16, top: 12, bottom: 12 })
-        .maxLength(MAX_CONTENT_LENGTH)
-        .showCounter(false)
-        .onFocus(() => {
-          // TextArea 获焦时收起表情面板，避免键盘+表情同时显示
-          if (this.showEmojiPanel) {
-            this.showEmojiPanel = false;
-          }
-        })
-
-      // #242 底部工具栏：图片按钮 + 表情按钮 + 楼中楼提示 + Blank + 原图开关 + 字数提示
-      // 发送按钮已移到顶栏 TopBar，字数提示移到右侧与原图开关并排
-      Row() {
-        // 图片选择按钮
-        Row() {
-          Image($r('app.media.ic_image'))
-            .width(24)
-            .height(24)
-            .fillColor(this.selectedImages.length > 0
-              ? this.themeState.primary
-              : $r('app.color.text_secondary'))
-            // A5 图片优化：本地 SVG 小图同步加载避免闪烁
-            .syncLoad(true)
-            .interpolation(ImageInterpolation.Low)
-        }
-        .width(40)
-        .height(40)
-        .justifyContent(FlexAlign.Center)
-        .hitTestBehavior(HitTestMode.Block)
-        .onClick(() => {
-          if (!this.isUploading && !this.isSending) {
-            this.pickImages();
-          }
-        })
-
-        // 表情切换按钮
-        Row() {
-          Image($r('app.media.ic_emoji'))
-            .width(24)
-            .height(24)
-            .fillColor(this.showEmojiPanel
-              ? this.themeState.primary
-              : $r('app.color.text_secondary'))
-            // A5 图片优化：本地 SVG 小图同步加载避免闪烁
-            .syncLoad(true)
-            .interpolation(ImageInterpolation.Low)
-        }
-        .width(40)
-        .height(40)
-        .justifyContent(FlexAlign.Center)
-        .hitTestBehavior(HitTestMode.Block)
-        .onClick(() => this.toggleEmojiPanel())
-
-        // 楼中楼提示标签
-        if (this.isSubPostReply() && this.replyUserName.length > 0) {
-          Text(getResourceString($r('app.string.reply_to_user_label', this.replyUserName)))
-            .fontSize(12)
-            .fontColor($r('app.color.text_caption'))
-            .margin({ left: 8 })
-        }
-        Blank()
-        // 原图开关（仅有图时显示）
-        if (this.selectedImages.length > 0) {
-          Text(getResourceString($r('app.string.reply_origin_image')))
-            .fontSize(12)
-            .fontColor(this.isOriginImage
-              ? this.themeState.primary
-              : $r('app.color.text_caption'))
-            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-            .borderRadius(4)
-            .border({ width: 0.5, color: this.isOriginImage
-              ? this.themeState.primary
-              : $r('app.color.divider') })
-            .margin({ right: 8 })
-            .hitTestBehavior(HitTestMode.Block)
-            .onClick(() => this.toggleOriginImage())
-        }
-        // #242 字数提示移到右侧（与原图开关并排，紧贴最右）
-        Text(`${this.content.length}/${MAX_CONTENT_LENGTH}`)
-          .fontSize(12)
-          .fontColor($r('app.color.text_caption'))
-      }
-      .width('100%')
-      .height(48)
-      .padding({ left: 12, right: 12 })
-      .alignItems(VerticalAlign.Center)
-      .backgroundColor($r('app.color.card_background'))
-      .border({ width: { top: 0.5 }, color: $r('app.color.divider') })
-
-      // #241 表情面板（showEmojiPanel=true 时显示，与键盘互斥）
-      // 配合 EmojiPanel 内部 .transition(TransitionEffect.OPACITY.combine(translate))
-      // + toggleEmojiPanel 中的 animateTo 实现入场/退场转场动画
-      if (this.showEmojiPanel) {
-        this.EmojiPanel()
-      }
-    }
-    .width('100%')
-    .height('100%')
-    .backgroundColor($r('app.color.page_background'))
-    .clip(true)  // #241 防止动画过程中子组件溢出
-    // 手动键盘避让：键盘弹起时底部加等高 padding，TextArea(layoutWeight) 随之压缩，工具栏顶到键盘上方
-    .padding({ bottom: this.keyboardHeightVp })
-  }
-
-  /**
-   * #242 自定义顶栏
-   * 替代 bindSheet 系统三件套（title/dragBar/showClose）
-   *
-   * 布局：[关闭按钮] [标题] [发送按钮]
-   * - 关闭按钮：复用 ic_back（向左箭头），点击触发 onClose 回调关闭 sheet
-   * - 标题：普通回帖显示"回复主题"，楼中楼回复显示"回复 @用户名"（楼中楼场景 @用户名更具上下文）
-   * - 发送按钮：状态联动（默认/发送中/上传图片中/空内容置灰）
-   *
-   * 视觉规范：
-   * - 高度 48vp，背景 card_background，底部 0.5vp divider 分隔线
-   * - 标题 fontSize 16 / FontWeight.Medium / text_primary
-   * - 发送按钮 fontSize 15 / FontWeight.Medium（与原图开关字重一致）
-   * - 子组件背景用 card_background（与父容器一致，避免深色模式黑色遮罩感，参考项目记忆 #237 修复）
-   */
+  /** 紧凑顶栏：关闭按钮 + 回复对象标题 + 手动展开/收起按钮 */
   @Builder
   TopBar() {
     Row() {
-      // 左侧：关闭按钮（复用 ic_back 向左箭头，sheet 关闭语义等同返回）
+      // 关闭按钮
       Row() {
-        Image($r('app.media.ic_back'))
-          .width(24)
-          .height(24)
-          .fillColor($r('app.color.text_primary'))
-          // A5 图片优化：本地 SVG 小图同步加载避免闪烁
-          .syncLoad(true)
-          .interpolation(ImageInterpolation.Low)
+        SymbolGlyph($r('sys.symbol.xmark'))
+          .fontSize(18)
+          .fontColor([$r('app.color.text_secondary')])
       }
-      .width(40)
-      .height(40)
+      .width(36)
+      .height(36)
+      .borderRadius(18)
       .justifyContent(FlexAlign.Center)
+      .flexShrink(0)
       .hitTestBehavior(HitTestMode.Block)
       .onClick(() => {
+        this.dismissKeyboard();
         this.onClose?.();
       })
 
-      // 中间：标题
-      Text(this.isSubPostReply() && this.replyUserName.length > 0
-        ? getResourceString($r('app.string.reply_subpost_title'))
-        : getResourceString($r('app.string.reply_thread_title')))
-        .fontSize(16)
+      // 回复目标标题
+      Text(this.buildHeaderTitle())
+        .fontSize(14.5)
         .fontWeight(FontWeight.Medium)
         .fontColor($r('app.color.text_primary'))
         .layoutWeight(1)
         .textAlign(TextAlign.Center)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .padding({ left: 6, right: 6 })
 
-      // 右侧：发送按钮
-      // 状态文案：默认"发送" / 上传图片中"上传图片中" / 发送中"发送中"
-      // 禁用条件：空内容（无文字且无图）/ 发送中 / 上传中
-      Text(this.isUploading
-        ? getResourceString($r('app.string.reply_uploading_image'))
-        : (this.isSending
-          ? getResourceString($r('app.string.reply_sending'))
-          : getResourceString($r('app.string.reply_send'))))
-        .fontSize(15)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(this.canSend()
-          ? this.themeState.primary
-          : $r('app.color.text_caption'))
-        .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-        .hitTestBehavior(HitTestMode.Block)
-        .onClick(() => {
-          if (this.canSend()) {
-            this.onSend();
-          }
-        })
+      // 手动展开/收起高度按钮（带清晰短标签，避免用户不知道可以调高）
+      Row({ space: 3 }) {
+        SymbolGlyph(this.isEditorExpanded()
+          ? $r('sys.symbol.arrow_down_right_and_arrow_up_left')
+          : $r('sys.symbol.arrow_up_left_and_arrow_down_right'))
+          .fontSize(13)
+          .fontColor([$r('app.color.text_secondary')])
+        Text(this.isEditorExpanded()
+          ? $r('app.string.reply_resize_collapse_short')
+          : $r('app.string.reply_resize_expand_short'))
+          .fontSize(11.5)
+          .fontColor($r('app.color.text_secondary'))
+          .maxLines(1)
+      }
+      .height(28)
+      .padding({ left: 9, right: 9 })
+      .borderRadius(RADIUS_PILL)
+      .backgroundColor($r('app.color.input_background'))
+      .alignItems(VerticalAlign.Center)
+      .flexShrink(0)
+      .hitTestBehavior(HitTestMode.Block)
+      .onClick(() => {
+        this.toggleEditorHeight();
+      })
     }
     .width('100%')
-    .height(48)
-    .padding({ left: 8, right: 8 })
+    .height(42)
+    .padding({ left: 10, right: 12 })
     .alignItems(VerticalAlign.Center)
     .backgroundColor($r('app.color.card_background'))
-    .border({ width: { bottom: 0.5 }, color: $r('app.color.divider') })
   }
 
   /**
-   * #242 发送按钮可用性判断
-   * 可发送条件：有内容（文字或图片）且不在上传中/发送中
-   * @returns true 表示发送按钮可点击
+   * 底部操作栏（紧贴软键盘/表情面板上方，单手拇指可直达）：
+   * [图片(含数量角标)] [表情/键盘切换] [@] [Blank] [原图] [清空] [字数] [发送胶囊按钮]
    */
-  canSend(): boolean {
-    return !this.isUploading
-      && !this.isSending
-      && (this.content.trim().length > 0 || this.selectedImages.length > 0);
+  @Builder
+  BottomActionBar() {
+    Row({ space: 2 }) {
+      // 图片选择按钮
+      Stack({ alignContent: Alignment.TopEnd }) {
+        Row() {
+          Image($r('app.media.ic_image'))
+            .width(22)
+            .height(22)
+            .fillColor(this.selectedImages.length > 0
+              ? this.themeState.accentText
+              : $r('app.color.text_secondary'))
+            .syncLoad(true)
+            .interpolation(ImageInterpolation.Low)
+        }
+        .width(38)
+        .height(38)
+        .justifyContent(FlexAlign.Center)
+
+        if (this.selectedImages.length > 0) {
+          Text(`${this.selectedImages.length}`)
+            .fontSize(9.5)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Color.White)
+            .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+            .borderRadius(8)
+            .backgroundColor(this.themeState.primary)
+            .margin({ top: 2, right: 1 })
+        }
+      }
+      .width(38)
+      .height(38)
+      .flexShrink(0)
+      .hitTestBehavior(HitTestMode.Block)
+      .onClick(() => {
+        if (!this.isUploading && !this.isSending) {
+          this.pickImages();
+        }
+      })
+
+      // 表情 / 键盘切换按钮
+      Row() {
+        if (this.showEmojiPanel) {
+          SymbolGlyph($r('sys.symbol.keyboard'))
+            .fontSize(22)
+            .fontColor([this.themeState.accentText])
+        } else {
+          Image($r('app.media.ic_emoji'))
+            .width(22)
+            .height(22)
+            .fillColor($r('app.color.text_secondary'))
+            .syncLoad(true)
+            .interpolation(ImageInterpolation.Low)
+        }
+      }
+      .width(38)
+      .height(38)
+      .justifyContent(FlexAlign.Center)
+      .flexShrink(0)
+      .hitTestBehavior(HitTestMode.Block)
+      .onClick(() => this.toggleEmojiPanel())
+
+      // 快捷 @ 按钮
+      Row() {
+        Image($r('app.media.ic_mention'))
+          .width(21)
+          .height(21)
+          .fillColor(this.showMentionBar
+            ? this.themeState.accentText
+            : $r('app.color.text_secondary'))
+          .syncLoad(true)
+          .interpolation(ImageInterpolation.Low)
+      }
+      .width(38)
+      .height(38)
+      .justifyContent(FlexAlign.Center)
+      .flexShrink(0)
+      .hitTestBehavior(HitTestMode.Block)
+      .onClick(() => this.onMentionButtonClick())
+
+      Blank()
+
+      // 原图开关（仅有图时显示）
+      if (this.selectedImages.length > 0) {
+        Text(getResourceString($r('app.string.reply_origin_image')))
+          .fontSize(11.5)
+          .maxLines(1)
+          .flexShrink(0)
+          .fontColor(this.isOriginImage
+            ? this.themeState.accentText
+            : $r('app.color.text_caption'))
+          .padding({ left: 7, right: 7, top: 4, bottom: 4 })
+          .borderRadius(RADIUS_PILL)
+          .border({
+            width: 0.5,
+            color: this.isOriginImage ? this.themeState.accentText : $r('app.color.divider')
+          })
+          .margin({ right: 4 })
+          .hitTestBehavior(HitTestMode.Block)
+          .onClick(() => this.toggleOriginImage())
+      }
+
+      // 一键清空（有文字时显示）
+      if (this.content.length > 0 && !this.isSending && !this.isUploading) {
+        Text($r('app.string.reply_clear_content'))
+          .fontSize(12)
+          .maxLines(1)
+          .flexShrink(0)
+          .fontColor($r('app.color.text_secondary'))
+          .padding({ left: 6, right: 6, top: 4, bottom: 4 })
+          .hitTestBehavior(HitTestMode.Block)
+          .onClick(() => this.clearDraftAndContent())
+      }
+
+      // 字数统计（输入文字后显示，保持空态简洁）
+      if (this.content.length > 0) {
+        Text(`${this.content.length}/${MAX_CONTENT_LENGTH}`)
+          .fontSize(11)
+          .maxLines(1)
+          .flexShrink(0)
+          .fontColor(this.getCounterColor())
+          .margin({ right: 6 })
+      }
+
+      // 主发送胶囊按钮（单手拇指热区，状态清晰醒目）
+      Row() {
+        Text(this.getSendButtonLabel())
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.canSend() ? Color.White : $r('app.color.text_caption'))
+          .maxLines(1)
+      }
+      .height(34)
+      .padding({ left: 16, right: 16 })
+      .borderRadius(RADIUS_PILL)
+      .backgroundColor(this.canSend() ? this.themeState.primary : $r('app.color.input_background'))
+      .justifyContent(FlexAlign.Center)
+      .alignItems(VerticalAlign.Center)
+      .flexShrink(0)
+      .hitTestBehavior(HitTestMode.Block)
+      .onClick(() => {
+        if (this.canSend()) {
+          this.onSend();
+        }
+      })
+    }
+    .width('100%')
+    .height(52)
+    .padding({ left: 10, right: 12 })
+    .alignItems(VerticalAlign.Center)
+    .backgroundColor($r('app.color.card_background'))
   }
 
   /**
-   * #243 原帖预览卡片
-   * 仅楼中楼回复场景显示（originalPost.pid > 0）
-   *
-   * 布局：
-   * - 整体：左右 16vp 边距，圆角 8，背景 input_background，padding 12vp，margin top 8vp
-   * - 头部 Row：头像 28vp（圆角 14）+ 用户名/楼层号 + 时间（右对齐）
-   * - 正文：Text + ForEach(fragments) 渲染富文本（对齐 SubPostsPage 渲染方案）
-   *   - 收起态：maxLines(2) + Ellipsis 显示前 2 行
-   *   - 展开态：完整显示
-   * - 点击整个卡片切换 isOriginalPostExpanded，animateTo 200ms EaseInOut 过渡
-   *
-   * 视觉规范：
-   * - 背景用 input_background（深色模式 #2C2C2E 避免黑色遮罩，参考项目记忆 #237 修复）
-   * - 头像 28vp + 圆角 14（圆形）
-   * - 用户名 fontSize 13 / Medium / text_primary
-   * - 楼层号 #xxx fontSize 12 / text_caption
-   * - 时间 fontSize 11 / text_caption
-   * - 正文 fontSize 13 / text_primary / lineHeight 20
+   * #243 原帖预览卡片（仅楼中楼回复场景显示）
    */
   @Builder
   OriginalPostPreview() {
     Column() {
-      // 头部：头像 + 用户名/楼层 + 时间
-      Row() {
-        // 头像（28vp 圆形）
-        Image(this.originalPost.author.avatar)
-          .width(28)
-          .height(28)
-          .borderRadius(14)
-          .backgroundColor($r('app.color.divider'))
-          .alt($r('app.media.ic_profile'))
-          .objectFit(ImageFit.Cover)
-          .syncLoad(true)
-          .interpolation(ImageInterpolation.Low)
+      Column() {
+        Row() {
+          Image(this.originalPost.author.avatar)
+            .width(26)
+            .height(26)
+            .borderRadius(13)
+            .backgroundColor($r('app.color.divider'))
+            .alt($r('app.media.ic_profile'))
+            .objectFit(ImageFit.Cover)
+            .syncLoad(true)
+            .interpolation(ImageInterpolation.Low)
 
-        // 用户名 + 楼层号
-        Column() {
-          Text(this.originalPost.author.name)
-            .fontSize(13)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.text_primary'))
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-          Text(`#${this.originalPost.floor}`)
-            .fontSize(12)
+          Column() {
+            Text(resolveAuthorDisplayName(this.originalPost.author))
+              .fontSize(12.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.text_primary'))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            if (normalizeFloorNumber(this.originalPost.floor) > 0) {
+              Text(`#${normalizeFloorNumber(this.originalPost.floor)}`)
+                .fontSize(11)
+                .fontColor($r('app.color.text_caption'))
+            }
+          }
+          .alignItems(HorizontalAlign.Start)
+          .margin({ left: 8 })
+          .layoutWeight(1)
+
+          Text(formatRelativeTime(this.originalPost.createTime))
+            .fontSize(11)
             .fontColor($r('app.color.text_caption'))
-            .margin({ top: 2 })
         }
-        .alignItems(HorizontalAlign.Start)
-        .margin({ left: 8 })
-        .layoutWeight(1)
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
 
-        // 时间（右对齐）
-        Text(formatRelativeTime(this.originalPost.createTime))
-          .fontSize(11)
-          .fontColor($r('app.color.text_caption'))
+        RichContentText({
+          fragments: this.originalPost.fragments,
+          fallbackText: this.originalPost.content,
+          themeState: this.themeState,
+          fontSize: 13,
+          lineHeight: 19,
+          textColor: $r('app.color.comment_text'),
+          emojiSize: 16,
+          maxLines: this.isOriginalPostExpanded ? 0 : 2,
+          enableInteraction: false
+        })
+          .margin({ top: 6 })
       }
       .width('100%')
-      .alignItems(VerticalAlign.Center)
-
-      // 正文预览（富文本渲染）
-      // 收起态：maxLines(2) + Ellipsis；展开态：完整显示
-      Text() {
-        ForEach(this.originalPost.fragments, (frag: ContentFragment, idx: number) => {
-          if (frag.type === ContentFragmentType.LINK) {
-            Span(frag.text)
-              .fontColor(this.themeState.primary)
-          } else if (frag.type === ContentFragmentType.AT) {
-            Span(frag.text)
-              .fontColor(this.themeState.primary)
-          } else if (frag.type === ContentFragmentType.EMOJI) {
-            ImageSpan(EmoticonManager.getEmoticonUrl(frag.text))
-              .width(16)
-              .height(16)
-              .verticalAlign(ImageSpanAlignment.CENTER)
-          } else {
-            Span(frag.text)
-          }
-        }, (frag: ContentFragment, idx: number) => `${idx}_${frag.type}_${frag.text}`)
-      }
-      .fontSize(13)
-      .fontColor($r('app.color.text_primary'))
-      .lineHeight(20)
-      .margin({ top: 8 })
-      .maxLines(this.isOriginalPostExpanded ? undefined : 2)
-      .textOverflow({ overflow: TextOverflow.Ellipsis })
+      .padding({ left: 10 })
+      .border({
+        width: { left: 2.5 },
+        color: $r('app.color.comment_accent_bar')
+      })
     }
     .width('100%')
-    .padding(12)
-    .margin({ left: 16, right: 16, top: 8 })
-    .borderRadius(8)
-    .backgroundColor($r('app.color.input_background'))
+    .padding({ left: 10, right: 12, top: 8, bottom: 8 })
+    .borderRadius(RADIUS_SM)
+    .backgroundColor($r('app.color.comment_surface'))
+    .border({ width: BORDER_HAIRLINE, color: $r('app.color.comment_surface_border') })
     .hitTestBehavior(HitTestMode.Block)
     .onClick(() => this.toggleOriginalPostExpanded())
   }
 
-  /**
-   * #243 切换原帖预览卡片展开/收起状态
-   * 用 animateTo 包裹状态变化实现平滑过渡
-   */
   toggleOriginalPostExpanded(): void {
     this.getUIContext()?.animateTo({
       duration: 200,
@@ -866,5 +1087,92 @@ export struct ReplyBox {
     }, () => {
       this.isOriginalPostExpanded = !this.isOriginalPostExpanded;
     });
+  }
+
+  build() {
+    Column() {
+      // 顶部拖拽调高柄（无 bindSheet 冲突，可自由拖高/拉矮）
+      this.DragResizeHandle()
+
+      // 紧凑顶栏：关闭 + 回复目标 + 展开/收起按钮
+      this.TopBar()
+
+      // 楼中楼原帖引用预览
+      if (this.originalPost.pid > 0) {
+        Column() {
+          this.OriginalPostPreview()
+        }
+        .width('100%')
+        .padding({ left: 12, right: 12, top: 2, bottom: 6 })
+      }
+
+      // 已选图片预览条
+      if (this.selectedImages.length > 0) {
+        this.SelectedImagesPanel()
+      }
+
+      // 快捷 @ 参与者横向条
+      if (this.showMentionBar && this.mentionCandidates.length > 0) {
+        this.MentionBar()
+      }
+
+      // 圆角输入卡片（默认一般高度 104vp，支持拖拽或一键展开）
+      Column() {
+        TextArea({
+          text: $$this.content,
+          placeholder: this.buildPlaceholder(),
+          controller: this.textAreaController
+        })
+          .id('replyTextArea')
+          .width('100%')
+          .height(this.getEffectiveEditorHeightVp())
+          .fontSize(15)
+          .fontColor($r('app.color.text_primary'))
+          .placeholderColor($r('app.color.text_caption'))
+          .placeholderFont({ size: 15 })
+          .backgroundColor($r('app.color.input_background'))
+          .borderRadius(12)
+          .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+          .maxLength(MAX_CONTENT_LENGTH)
+          .showCounter(false)
+          .onTextSelectionChange((start: number, end: number) => {
+            this.selectionStart = start;
+            this.selectionEnd = end;
+          })
+          .onFocus(() => {
+            if (this.showEmojiPanel) {
+              this.showEmojiPanel = false;
+            }
+          })
+      }
+      .width('100%')
+      .padding({ left: 12, right: 12, top: 4, bottom: 4 })
+      .backgroundColor($r('app.color.card_background'))
+
+      // 底部操作栏（紧贴键盘上方，发送按钮在右下角拇指热区）
+      this.BottomActionBar()
+
+      // 底部表情面板或软键盘精确占位区（彻底杜绝键盘遮挡回复框）
+      if (this.showEmojiPanel) {
+        this.EmojiPanel()
+        Row()
+          .width('100%')
+          .height(this.safeBottomState.value)
+          .backgroundColor($r('app.color.card_background'))
+      } else {
+        Row()
+          .width('100%')
+          .height(this.keyboardState.heightVp > 0 ? this.keyboardState.heightVp : this.safeBottomState.value)
+          .backgroundColor($r('app.color.card_background'))
+      }
+    }
+    .width('100%')
+    .backgroundColor($r('app.color.card_background'))
+    .borderRadius({ topLeft: 18, topRight: 18 })
+    .border({ width: { top: BORDER_HAIRLINE }, color: $r('app.color.divider') })
+    .clip(true)
+    // 注意：不能用 HitTestMode.Block（会屏蔽 TextArea/发送/关闭等全部子组件触控），
+    // 用默认 HitTestMode + 空 onClick 拦截穿透到背景遮罩的点击即可
+    .onClick(() => {})
   }
 }

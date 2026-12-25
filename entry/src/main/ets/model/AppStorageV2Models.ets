@@ -45,6 +45,17 @@ export class SafeBottomState {
 }
 
 /**
+ * 全局软键盘高度与窗口总高度（vp）
+ * 写入方：EntryAbility.onWindowStageCreate 持久化注册主窗口 keyboardHeightChange / avoidAreaChange / windowSizeChange
+ * 订阅方：ReplyBox（彻底消除组件挂载时异步 getLastWindow 竞态导致的键盘遮挡问题）
+ */
+@ObservedV2
+export class KeyboardHeightState {
+  @Trace heightVp: number = 0;
+  @Trace windowHeightVp: number = 820;
+}
+
+/**
  * 登录态布尔标记（H05：原 BdussState 持有 BDUSS 明文，收窄为布尔，
  * 凭证本体收敛到 CredentialVault（持久层）与 TiebaHttpClient（内存态）单点）
  * 写入方：StartupTask_Bduss（启动按 vault 判定）/ LoginPage / WebLoginPage（登录成功置 true）/
@@ -202,6 +213,21 @@ export function connectSafeBottom(): SafeBottomState {
   if (state === undefined) {
     Logger.error(TAG, '[AppStorageV2] connect SafeBottomState returned undefined, fallback to new instance');
     return new SafeBottomState();
+  }
+  return state;
+}
+
+/**
+ * 安全连接 KeyboardHeightState（主窗口全局键盘高度与视口高度）
+ * 失败时返回新实例
+ */
+export function connectKeyboardHeight(): KeyboardHeightState {
+  const state: KeyboardHeightState | undefined = AppStorageV2.connect(
+    KeyboardHeightState, 'keyboardHeight', () => new KeyboardHeightState()
+  );
+  if (state === undefined) {
+    Logger.error(TAG, '[AppStorageV2] connect KeyboardHeightState returned undefined, fallback to new instance');
+    return new KeyboardHeightState();
   }
   return state;
 }

@@ -30,15 +30,67 @@
     },
     {
       "name": "text_primary",
-      "value": "#E8EAED"
+      "value": "#ECEEF2"
     },
     {
       "name": "text_secondary",
-      "value": "#A6ABB3"
+      "value": "#A8B0BD"
     },
     {
       "name": "text_caption",
-      "value": "#6B7078"
+      "value": "#88909E"
+    },
+    {
+      "name": "comment_surface",
+      "value": "#22252C"
+    },
+    {
+      "name": "comment_surface_border",
+      "value": "#323743"
+    },
+    {
+      "name": "comment_text",
+      "value": "#D5D9E2"
+    },
+    {
+      "name": "comment_author",
+      "value": "#E6E9F0"
+    },
+    {
+      "name": "comment_accent_bar",
+      "value": "#464E5F"
+    },
+    {
+      "name": "op_post_background",
+      "value": "#222733"
+    },
+    {
+      "name": "op_post_border",
+      "value": "#364055"
+    },
+    {
+      "name": "badge_level_bg",
+      "value": "#23304A"
+    },
+    {
+      "name": "badge_level_text",
+      "value": "#8BB4F8"
+    },
+    {
+      "name": "badge_bawu_bg",
+      "value": "#1B362A"
+    },
+    {
+      "name": "badge_bawu_text",
+      "value": "#58D698"
+    },
+    {
+      "name": "badge_hot_bg",
+      "value": "#3D231D"
+    },
+    {
+      "name": "badge_hot_text",
+      "value": "#FF8B6E"
     },
     {
       "name": "divider",

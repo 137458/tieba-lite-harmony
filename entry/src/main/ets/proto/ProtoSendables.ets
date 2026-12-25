@@ -95,6 +95,8 @@ export class SendableThreadInfo {
   viewNum: number = 0;
   agreeNum: number = 0;
   disagreeNum: number = 0;
+  isAgreed: boolean = false;
+  isDisagreed: boolean = false;
   isTop: boolean = false;
   isGood: boolean = false;
   isEssence: boolean = false;
@@ -558,6 +560,8 @@ export function decodeThreadInline(reader: ProtoReader, users: Map<number, Senda
           const agreeTag: ProtoTag = agreeReader.readTag();
           if (agreeTag.fieldNumber === 1) {
             thread.agreeNum = agreeReader.readVarint();
+          } else if (agreeTag.fieldNumber === 2) {
+            thread.isAgreed = agreeReader.readVarint() !== 0;
           } else if (agreeTag.fieldNumber === 4) {
             thread.disagreeNum = agreeReader.readVarint();
           } else {
@@ -665,6 +669,8 @@ export function decodePostInline(reader: ProtoReader, users: Map<number, Sendabl
           const agreeTag: ProtoTag = agreeReader.readTag();
           if (agreeTag.fieldNumber === 1) {
             post.agreeNum = agreeReader.readVarint();
+          } else if (agreeTag.fieldNumber === 2) {
+            post.isAgreed = agreeReader.readVarint() !== 0;
           } else if (agreeTag.fieldNumber === 4) {
             post.disagreeNum = agreeReader.readVarint();
           } else {

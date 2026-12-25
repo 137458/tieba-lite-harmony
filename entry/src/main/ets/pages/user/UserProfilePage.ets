@@ -477,10 +477,13 @@ export struct UserProfilePage {
               .fontColor($r('app.color.text_primary'))
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .flexShrink(1)
 
             if (this.profile.isVip) {
               Text($r('app.string.vip_badge'))
                 .fontSize(11)
+                .maxLines(1)
+                .flexShrink(0)
                 .fontColor($r('app.color.vip_badge_text'))
                 .backgroundColor($r('app.color.vip_badge_bg'))
                 .padding({ left: 6, right: 6, top: 2, bottom: 2 })
@@ -488,6 +491,7 @@ export struct UserProfilePage {
                 .margin({ left: 8 })
             }
           }
+          .width('100%')
           .alignItems(VerticalAlign.Center)
 
           if (this.profile.userName.length > 0 && this.profile.userName !== this.profile.nickName) {

@@ -66,6 +66,7 @@ import {
   SearchPostResponse,
   SearchType,
   SignAllForumsResult,
+  SignAllProgress,
   SyncResponse,
   SyncResult,
   ThreadStoreItem,
@@ -88,6 +89,7 @@ export {
   ISearchExactParams,
   SearchType,
   SignAllForumsResult,
+  SignAllProgress,
   UserForumLevelInfo,
 } from './TiebaApiModels';
 
@@ -1831,7 +1833,7 @@ export class TiebaAPI {
     }
   }
 
-  static async signAllFollowForums(): Promise<SignAllForumsResult> {
+  static async signAllFollowForums(onProgress?: (progress: SignAllProgress) => void): Promise<SignAllForumsResult> {
     const tbs: string = await TiebaAPI.ensureTbs();
     const bduss: string = TiebaAPI.getBduss();
     if (tbs.length === 0 || bduss.length === 0) {
@@ -1840,14 +1842,27 @@ export class TiebaAPI {
 
     const forums: SelfFollowForum[] = await TiebaAPI.getAllFollowForums();
     const pendingForums: SelfFollowForum[] = [];
+    const result: SignAllForumsResult = new SignAllForumsResult();
     for (let i = 0; i < forums.length; i++) {
-      if (!forums[i].isSigned) {
+      if (forums[i].isSigned) {
+        result.alreadySignedFids.push(forums[i].fid);
+      } else {
         pendingForums.push(forums[i]);
       }
     }
 
-    const result: SignAllForumsResult = new SignAllForumsResult();
     result.totalCount = pendingForums.length;
+    // 立即回报初始进度与服务端已签到列表，首页立刻刷新过期状态并展示总进度
+    if (onProgress !== undefined) {
+      const initProgress: SignAllProgress = new SignAllProgress();
+      initProgress.totalCount = pendingForums.length;
+      initProgress.completedCount = 0;
+      initProgress.signedCount = 0;
+      initProgress.failedCount = 0;
+      initProgress.newlySignedFids = result.alreadySignedFids.slice();
+      onProgress(initProgress);
+    }
+
     if (pendingForums.length === 0) {
       return result;
     }
@@ -1876,24 +1891,70 @@ export class TiebaAPI {
       Logger.warn(TAG, `[TiebaAPI] multi sign failed: ${(err as Error).message}`);
     }
 
+    // 批量签到命中的吧立即回报首页变绿，无需等待剩余单吧逐个签完
+    const batchNewlySigned: number[] = [];
+    const remainingForums: SelfFollowForum[] = [];
     for (let i = 0; i < pendingForums.length; i++) {
       const forum: SelfFollowForum = pendingForums[i];
       if (signedForumIds.has(forum.fid)) {
         forum.isSigned = true;
         result.signedCount++;
         result.signedFids.push(forum.fid);
-        continue;
-      }
-      try {
-        await TiebaAPI.signForum(forum.fname, forum.fid);
-        forum.isSigned = true;
-        result.signedCount++;
-        result.signedFids.push(forum.fid);
-      } catch (err) {
-        result.failedCount++;
-        Logger.warn(TAG, `[TiebaAPI] sign forum failed: ${(err as Error).message}`);
+        batchNewlySigned.push(forum.fid);
+      } else {
+        remainingForums.push(forum);
       }
     }
+
+    if (batchNewlySigned.length > 0 && onProgress !== undefined) {
+      const batchProgress: SignAllProgress = new SignAllProgress();
+      batchProgress.totalCount = result.totalCount;
+      batchProgress.completedCount = result.signedCount + result.failedCount;
+      batchProgress.signedCount = result.signedCount;
+      batchProgress.failedCount = result.failedCount;
+      batchProgress.newlySignedFids = batchNewlySigned;
+      onProgress(batchProgress);
+    }
+
+    // 剩余未签贴吧采用有界并发（最多 4 路并发），兼顾响应速度与风控友好，每签完一个即时推送 UI
+    if (remainingForums.length > 0) {
+      const workerCount: number = Math.min(4, remainingForums.length);
+      let cursor: number = 0;
+      const runWorker = async (): Promise<void> => {
+        while (cursor < remainingForums.length) {
+          const idx: number = cursor;
+          cursor++;
+          const forum: SelfFollowForum = remainingForums[idx];
+          let newlySigned: number[] = [];
+          try {
+            await TiebaAPI.signForum(forum.fname, forum.fid);
+            forum.isSigned = true;
+            result.signedCount++;
+            result.signedFids.push(forum.fid);
+            newlySigned = [forum.fid];
+          } catch (err) {
+            result.failedCount++;
+            Logger.warn(TAG, `[TiebaAPI] sign forum failed: ${(err as Error).message}`);
+          }
+          if (onProgress !== undefined) {
+            const stepProgress: SignAllProgress = new SignAllProgress();
+            stepProgress.totalCount = result.totalCount;
+            stepProgress.completedCount = result.signedCount + result.failedCount;
+            stepProgress.signedCount = result.signedCount;
+            stepProgress.failedCount = result.failedCount;
+            stepProgress.newlySignedFids = newlySigned;
+            stepProgress.currentForumName = forum.fname;
+            onProgress(stepProgress);
+          }
+        }
+      };
+      const workers: Promise<void>[] = [];
+      for (let w: number = 0; w < workerCount; w++) {
+        workers.push(runWorker());
+      }
+      await Promise.all(workers);
+    }
+
     return result;
   }
 

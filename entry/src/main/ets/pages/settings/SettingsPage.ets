@@ -373,6 +373,16 @@ export struct SettingsPage {
           ? ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT
           : ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
       appContext.setColorMode(colorModeValue);
+      // 同步更新 ThemeState 深浅色标记，立即刷新评论区自适应可读强调色
+      if (mode === 1) {
+        this.themeState.setDarkMode(true);
+      } else if (mode === 2) {
+        this.themeState.setDarkMode(false);
+      } else {
+        this.themeState.setDarkMode(
+          hostContext.config?.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK
+        );
+      }
       await AppStorageManager.getInstance().setNumber(NumberPrefs.COLOR_MODE.key, mode);
     } catch (err) {
       Logger.error(TAG, `[SettingsPage] setColorMode failed: ${(err as Error).message}`);
@@ -501,13 +511,14 @@ export struct SettingsPage {
       }
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start)
+      .margin({ right: 8 })
       Toggle({ type: ToggleType.Switch, isOn: isOn })
         .selectedColor(this.themeState.primary)
         .onChange((value: boolean) => this.onToggleWithFeedback(value, onChange))
     }
     .width('100%')
-    .height(TOGGLE_MENU_ITEM_HEIGHT)
-    .padding({ left: 16, right: 16 })
+    .constraintSize({ minHeight: TOGGLE_MENU_ITEM_HEIGHT })
+    .padding({ left: 16, right: 16, top: 10, bottom: 10 })
     .alignItems(VerticalAlign.Center)
     .backgroundColor($r('app.color.card_background'))
   }
@@ -1573,8 +1584,8 @@ export struct SettingsPage {
         })
     }
     .width('100%')
-    .height(TOGGLE_MENU_ITEM_HEIGHT)
-    .padding({ left: 16, right: 16 })
+    .constraintSize({ minHeight: TOGGLE_MENU_ITEM_HEIGHT })
+    .padding({ left: 16, right: 16, top: 10, bottom: 10 })
     .alignItems(VerticalAlign.Center)
     .backgroundColor($r('app.color.card_background'))
   }
@@ -1600,9 +1611,11 @@ export struct SettingsPage {
       }
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start)
-      .margin({ left: 12 })
+      .margin({ left: 12, right: 8 })
       Text(this.getHomeListModeText())
         .fontSize(13)
+        .maxLines(1)
+        .flexShrink(0)
         .fontColor($r('app.color.text_secondary'))
       Image($r('app.media.ic_chevron_right'))
         .width(14)
@@ -1613,8 +1626,8 @@ export struct SettingsPage {
         .interpolation(ImageInterpolation.Low)
     }
     .width('100%')
-    .height(MENU_ITEM_HEIGHT)
-    .padding({ left: 16, right: 16 })
+    .constraintSize({ minHeight: TOGGLE_MENU_ITEM_HEIGHT })
+    .padding({ left: 16, right: 16, top: 10, bottom: 10 })
     .alignItems(VerticalAlign.Center)
     .backgroundColor($r('app.color.card_background'))
     .bindMenu([
@@ -1692,8 +1705,8 @@ export struct SettingsPage {
         })
     }
     .width('100%')
-    .height(TOGGLE_MENU_ITEM_HEIGHT)
-    .padding({ left: 16, right: 16 })
+    .constraintSize({ minHeight: TOGGLE_MENU_ITEM_HEIGHT })
+    .padding({ left: 16, right: 16, top: 10, bottom: 10 })
     .alignItems(VerticalAlign.Center)
     .backgroundColor($r('app.color.card_background'))
   }
@@ -1913,8 +1926,8 @@ export struct SettingsPage {
         })
     }
     .width('100%')
-    .height(TOGGLE_MENU_ITEM_HEIGHT)
-    .padding({ left: 16, right: 16 })
+    .constraintSize({ minHeight: TOGGLE_MENU_ITEM_HEIGHT })
+    .padding({ left: 16, right: 16, top: 10, bottom: 10 })
     .alignItems(VerticalAlign.Center)
     .backgroundColor($r('app.color.card_background'))
   }
@@ -1974,9 +1987,11 @@ export struct SettingsPage {
       }
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start)
-      .margin({ left: 12 })
+      .margin({ left: 12, right: 8 })
       Text(this.getMaterialLevelText())
         .fontSize(13)
+        .maxLines(1)
+        .flexShrink(0)
         .fontColor($r('app.color.text_secondary'))
       Image($r('app.media.ic_chevron_right'))
         .width(14)
@@ -1987,8 +2002,8 @@ export struct SettingsPage {
         .interpolation(ImageInterpolation.Low)
     }
     .width('100%')
-    .height(MENU_ITEM_HEIGHT)
-    .padding({ left: 16, right: 16 })
+    .constraintSize({ minHeight: TOGGLE_MENU_ITEM_HEIGHT })
+    .padding({ left: 16, right: 16, top: 10, bottom: 10 })
     .alignItems(VerticalAlign.Center)
     .backgroundColor($r('app.color.card_background'))
     .bindMenu([
@@ -2050,8 +2065,8 @@ export struct SettingsPage {
         })
     }
     .width('100%')
-    .height(TOGGLE_MENU_ITEM_HEIGHT)
-    .padding({ left: 16, right: 16 })
+    .constraintSize({ minHeight: TOGGLE_MENU_ITEM_HEIGHT })
+    .padding({ left: 16, right: 16, top: 10, bottom: 10 })
     .alignItems(VerticalAlign.Center)
     .backgroundColor($r('app.color.card_background'))
   }
@@ -2141,8 +2156,8 @@ export struct SettingsPage {
                 })
             }
             .width('100%')
-            .height(64)
-            .padding({ left: 16, right: 16 })
+            .constraintSize({ minHeight: 64 })
+            .padding({ left: 16, right: 16, top: 10, bottom: 10 })
             .alignItems(VerticalAlign.Center)
             .backgroundColor($r('app.color.card_background'))
             .onClick(() => {
@@ -2378,8 +2393,8 @@ export struct SettingsPage {
                 })
             }
             .width('100%')
-            .height(TOGGLE_MENU_ITEM_HEIGHT)
-            .padding({ left: 16, right: 16 })
+            .constraintSize({ minHeight: TOGGLE_MENU_ITEM_HEIGHT })
+            .padding({ left: 16, right: 16, top: 10, bottom: 10 })
             .alignItems(VerticalAlign.Center)
             .backgroundColor($r('app.color.card_background'))
           }

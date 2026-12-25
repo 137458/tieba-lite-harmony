@@ -648,22 +648,26 @@ export struct ForumPageFull {
         }
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1)
-        .margin({ left: 16 })
+        .margin({ left: 16, right: 10 })
 
-        // 右侧：关注/签到按钮
+        // 右侧：关注/签到按钮（flexShrink(0) 防止被长吧名挤压截断）
         if (this.isFollowing) {
           // 已关注 → 显示签到/已签到按钮
           if (this.isSigned) {
             Text($r('app.string.forum_signed'))
               .fontSize(12)
+              .maxLines(1)
+              .flexShrink(0)
               .fontWeight(FontWeight.Medium)
               .fontColor($r('app.color.success'))
               .backgroundColor($r('app.color.success_light'))
               .borderRadius(16)
               .padding({ left: 12, right: 12, top: 6, bottom: 6 })
           } else {
-            Text(this.isSigning ? $r('app.string.loading') : $r('app.string.forum_sign'))
+            Text(this.isSigning ? $r('app.string.forum_signing_short') : $r('app.string.forum_sign'))
               .fontSize(12)
+              .maxLines(1)
+              .flexShrink(0)
               .fontWeight(FontWeight.Medium)
               .fontColor($r('app.color.card_background'))
               .backgroundColor(this.themeState.primary)
@@ -679,6 +683,8 @@ export struct ForumPageFull {
           // 未关注 → 显示关注按钮
           Text(this.isFollowLoading ? $r('app.string.loading') : $r('app.string.forum_follow'))
             .fontSize(12)
+            .maxLines(1)
+            .flexShrink(0)
             .fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.card_background'))
             .backgroundColor(this.themeState.primary)
@@ -825,6 +831,10 @@ export struct ForumPageFull {
         Row() {
           Text($r('app.string.forum_sort_reply'))
             .fontSize(13)
+            .minFontSize(11)
+            .maxFontSize(13)
+            .maxLines(1)
+            .flexShrink(0)
             .fontWeight(this.sortType === SORT_REPLY ? FontWeight.Bold : FontWeight.Normal)
             .fontColor(this.sortType === SORT_REPLY ? $r('app.color.text_primary') : $r('app.color.text_secondary'))
             .padding({ left: 14, right: 14, top: 8, bottom: 8 })
@@ -834,6 +844,10 @@ export struct ForumPageFull {
 
           Text($r('app.string.forum_sort_post'))
             .fontSize(13)
+            .minFontSize(11)
+            .maxFontSize(13)
+            .maxLines(1)
+            .flexShrink(0)
             .fontWeight(this.sortType === SORT_CREATE ? FontWeight.Bold : FontWeight.Normal)
             .fontColor(this.sortType === SORT_CREATE ? $r('app.color.text_primary') : $r('app.color.text_secondary'))
             .padding({ left: 14, right: 14, top: 8, bottom: 8 })
