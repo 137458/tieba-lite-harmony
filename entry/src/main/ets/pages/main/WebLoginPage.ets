@@ -209,9 +209,12 @@ export struct WebLoginPage {
         let context = this.getUIContext().getHostContext() as common.UIAbilityContext;
         let fileName = `web_img_${systemDateTime.getTime()}.png`;
         let dstPath = context.filesDir + '/' + fileName;
-        let dest: fileIo.File = fileIo.openSync(dstPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE);
-        fileIo.writeSync(dest.fd, data.result as ArrayBuffer);
-        fileIo.closeSync(dest.fd);
+        const dest: fileIo.File = await fileIo.open(dstPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE);
+        try {
+          await fileIo.write(dest.fd, data.result as ArrayBuffer);
+        } finally {
+          await fileIo.close(dest);
+        }
         return dstPath;
       }
     } catch (err) {
