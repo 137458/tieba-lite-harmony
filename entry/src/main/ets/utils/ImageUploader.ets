@@ -235,14 +235,14 @@ export class ImageUploader {
     // #106 修复：PhotoViewPicker 返回的 uri（file://media/Photo/...）不能直接传给
     // image.createImageSource(uri)，image kit 无法解析为真实路径（hilog 报
     // "to realpath error: No such file or directory" + "CreateImageSourceExec error"）。
-    // 必须先用 fs.openSync(uri, READ_ONLY) 打开获取 fd，再用 image.createImageSource(fd) 创建。
+    // 必须先用 fs.open(uri, READ_ONLY) 打开获取 fd，再用 image.createImageSource(fd) 创建。
     // 对齐官方示例 guide-snippets-master/ImageKit/UsingImageProcessingToProcessImages
     let file: fs.File | null = null;
     let pixelMap: image.PixelMap | null = null;
     let packer: image.ImagePacker | null = null;
     let imageSource: image.ImageSource | null = null;
     try {
-      file = fs.openSync(uri, fs.OpenMode.READ_ONLY);
+      file = await fs.open(uri, fs.OpenMode.READ_ONLY);
       imageSource = image.createImageSource(file.fd);
 
       // Step 1: 获取原始宽高
@@ -321,7 +321,7 @@ export class ImageUploader {
       }
       // #106 修复：fs.File 必须关闭，避免文件描述符泄漏
       if (file !== null) {
-        fs.closeSync(file);
+        await fs.close(file);
       }
     }
   }
@@ -396,16 +396,16 @@ export class ImageUploader {
 
   /**
    * 读取图片 uri 全部字节为 ArrayBuffer
-   * 用 fs.openSync + statSync + readSync（picker uri 自带只读临时权限）
+   * 异步读取 picker uri（自带只读临时权限）
    */
   private static async readFileBytes(uri: string): Promise<ArrayBuffer> {
-    const file: fs.File = fs.openSync(uri, fs.OpenMode.READ_ONLY);
+    const file: fs.File = await fs.open(uri, fs.OpenMode.READ_ONLY);
     try {
-      const stat: fs.Stat = fs.statSync(file.fd);
+      const stat: fs.Stat = await fs.stat(file.fd);
       const buffer: ArrayBuffer = new ArrayBuffer(stat.size);
       let readLen: number = 0;
       while (readLen < stat.size) {
-        const ret: number = fs.readSync(file.fd, buffer, {
+        const ret: number = await fs.read(file.fd, buffer, {
           offset: readLen,
           length: stat.size - readLen
         });
@@ -420,7 +420,7 @@ export class ImageUploader {
       }
       return buffer;
     } finally {
-      fs.closeSync(file);
+      await fs.close(file);
     }
   }
 
